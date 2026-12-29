@@ -4,8 +4,13 @@
 # Roda o binario duas vezes na mesma semente e compara hash de malha e
 # de dados entre execucoes, alem das garantias que o EET pode cobrar:
 # deterministico, transposicao zero, todo mundo conectado, casa unica
-# e malha sem degenerada nem face duplicada. Java compila e renderiza
-# uma amostra se houver JDK 17 ou maior; sem Java, avisa e segue.
+# e malha sem degenerada nem face duplicada. Depois gera um mundo
+# fixture pequeno no formato real do Enki pelo proprio binario, assenta
+# a cidade nele duas vezes e confere coordenadas mundo_enki, centro
+# dentro do mundo, bbox do OBJ, nucleos, centro manual com lote
+# rejeitado pelo rio e erro limpo em bin invalido. Java compila a
+# interface e renderiza mapa e isometrico se houver JDK 17 ou maior;
+# sem Java, avisa e segue.
 set -eu
 cd "$(dirname "$0")"
 
@@ -47,6 +52,82 @@ done
 magia=$(head -c 8 saida/cidade.bin)
 [ "$magia" = "MARDUK03" ] || falha "magia do binario errada: $magia"
 echo "saida ok: OBJ, MTL, binario MARDUK03, manifesto e validacao"
+[ "$(campo coordenadas saida/manifesto.json)" = '"local"' ] \
+    || falha "sem bin, coordenadas deviam ser locais"
+
+# Cidade assentada num mundo do Enki: fixture gerada pelo proprio
+# binario no formato real, duas geracoes para determinismo.
+FIXTURE=/tmp/marduk-mundo-fixture.bin
+MUNDO1=/tmp/marduk-saida-mundo1
+MUNDO2=/tmp/marduk-saida-mundo2
+./target/release/marduk --fixture-enki "$FIXTURE" 2>/dev/null
+./target/release/marduk --bin "$FIXTURE" --semente 7 --dados dados/pesos.csv \
+    --estilo costeiro --nucleos 1/2 --saida "$MUNDO1" >/dev/null 2>&1
+./target/release/marduk --bin "$FIXTURE" --semente 7 --dados dados/pesos.csv \
+    --estilo costeiro --nucleos 1/2 --saida "$MUNDO2" >/dev/null 2>&1
+MANIFESTO_MUNDO="$MUNDO1/manifesto.json"
+[ "$(campo coordenadas "$MANIFESTO_MUNDO")" = '"mundo_enki"' ] \
+    || falha "com bin, coordenadas deviam ser mundo_enki"
+for c in centro_mundo_x centro_mundo_z cota_base_m mundo_arquivo mundo_chave \
+         mundo_grade mundo_m mar_m estilo nucleos_aplicados nucleos_total \
+         lotes_rejeitados_terreno; do
+    [ -n "$(campo "$c" "$MANIFESTO_MUNDO")" ] || falha "manifesto do mundo sem campo $c"
+done
+[ "$(campo hash_malha "$MANIFESTO_MUNDO")" = "$(campo hash_malha "$MUNDO2/manifesto.json")" ] \
+    || falha "cidade no mundo nao deterministica entre execucoes"
+[ "$(campo deterministico "$MANIFESTO_MUNDO")" = "true" ] \
+    || falha "manifesto do mundo diz nao deterministico"
+[ "$(campo maior_transposicao_m2 "$MANIFESTO_MUNDO")" = "0" ] \
+    || falha "transposicao maior que zero na cidade do mundo"
+[ "$(campo conectados "$MANIFESTO_MUNDO")" = "$(campo total_conectividade "$MANIFESTO_MUNDO")" ] \
+    || falha "objeto desconectado na cidade do mundo"
+[ "$(campo casas "$MANIFESTO_MUNDO")" = "$(campo casas_unicas "$MANIFESTO_MUNDO")" ] \
+    || falha "casa repetida na cidade do mundo"
+CENTRO_X=$(campo centro_mundo_x "$MANIFESTO_MUNDO")
+CENTRO_Z=$(campo centro_mundo_z "$MANIFESTO_MUNDO")
+MUNDO_M=$(campo mundo_m "$MANIFESTO_MUNDO")
+awk -v x="$CENTRO_X" -v z="$CENTRO_Z" -v m="$MUNDO_M" \
+    'BEGIN { exit !(x > 160 && z > 160 && x < m - 160 && z < m - 160) }' \
+    || falha "centro $CENTRO_X,$CENTRO_Z fora da faixa util do mundo de $MUNDO_M m"
+awk -v m="$MUNDO_M" '$1 == "v" {
+        if (minx == "" || $2 < minx) minx = $2; if ($2 > maxx) maxx = $2
+        if (minz == "" || $4 < minz) minz = $4; if ($4 > maxz) maxz = $4
+    } END { exit !(minx >= 0 && minz >= 0 && maxx <= m && maxz <= m) }' \
+    "$MUNDO1/cidade.obj" \
+    || falha "bbox do OBJ fora das coordenadas do mundo"
+APLICADOS=$(campo nucleos_aplicados "$MANIFESTO_MUNDO")
+TOTAL_NUCLEOS=$(campo nucleos_total "$MANIFESTO_MUNDO")
+[ "$APLICADOS" -ge 1 ] && [ "$APLICADOS" -le "$TOTAL_NUCLEOS" ] \
+    || falha "nucleos aplicados $APLICADOS fora de 1..$TOTAL_NUCLEOS"
+if [ "$TOTAL_NUCLEOS" -ge 2 ]; then
+    [ "$APLICADOS" -eq $((TOTAL_NUCLEOS / 2)) ] \
+        || falha "nucleos 1/2 devia aplicar $((TOTAL_NUCLEOS / 2)) de $TOTAL_NUCLEOS, aplicou $APLICADOS"
+fi
+# Estilo muda a paleta de verdade: telhado costeiro nao e o local.
+K_LOCAL=$(grep -A1 'newmtl telhado' saida/cidade.mtl | tail -n 1)
+K_COSTEIRO=$(grep -A1 'newmtl telhado' "$MUNDO1/cidade.mtl" | tail -n 1)
+[ "$K_LOCAL" != "$K_COSTEIRO" ] || falha "estilo costeiro nao mudou a paleta"
+echo "mundo ok: centro $CENTRO_X,$CENTRO_Z de $MUNDO_M m, cota $(campo cota_base_m "$MANIFESTO_MUNDO") m, nucleos $APLICADOS de $TOTAL_NUCLEOS, rejeitados $(campo lotes_rejeitados_terreno "$MANIFESTO_MUNDO")"
+
+# Centro manual em cima do rio da fixture: lote rejeitado pelo terreno
+# tem que aparecer contado, e o centro tem que ser o pedido.
+./target/release/marduk --bin "$FIXTURE" --centro 2500,2048 \
+    --saida /tmp/marduk-saida-rio >/dev/null 2>&1
+[ "$(campo centro_mundo_x /tmp/marduk-saida-rio/manifesto.json)" = "2500" ] \
+    || falha "centro manual nao foi respeitado"
+REJEITADOS_RIO=$(campo lotes_rejeitados_terreno /tmp/marduk-saida-rio/manifesto.json)
+[ "$REJEITADOS_RIO" -gt 0 ] \
+    || falha "centro no rio devia rejeitar lote pelo terreno"
+echo "centro manual ok: 2500,2048 com $REJEITADOS_RIO lotes rejeitados pelo terreno"
+
+# Bin invalido: erro limpo, codigo nonzero, sem panic.
+printf 'lixo' > /tmp/marduk-lixo.bin
+if ./target/release/marduk --bin /tmp/marduk-lixo.bin \
+        --saida /tmp/marduk-saida-lixo >/tmp/marduk-lixo.log 2>&1; then
+    falha "bin invalido devia falhar"
+fi
+grep -q "panicked" /tmp/marduk-lixo.log && falha "bin invalido deu panic"
+echo "bin invalido ok: erro limpo sem panic"
 
 JAVA_BIN=java
 JAVAC_BIN=javac
@@ -56,10 +137,16 @@ if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/java" ]; then
 fi
 if command -v "$JAVAC_BIN" >/dev/null 2>&1 && command -v "$JAVA_BIN" >/dev/null 2>&1; then
     mkdir -p java/out
-    "$JAVAC_BIN" -d java/out java/PreviewEditor.java
+    "$JAVAC_BIN" -d java/out java/PreviewEditor.java java/Marduk.java
     "$JAVA_BIN" -cp java/out PreviewEditor saida/cidade.obj saida/cidade.mtl --png /tmp/marduk-validacao.png
     [ -s /tmp/marduk-validacao.png ] || falha "preview Java nao renderizou"
-    echo "java ok: PreviewEditor compila e renderiza"
+    "$JAVA_BIN" -cp java/out Marduk --mapa-png "$FIXTURE" \
+        "$MANIFESTO_MUNDO" /tmp/marduk-mapa-validacao.png
+    [ -s /tmp/marduk-mapa-validacao.png ] || falha "mapa Java nao renderizou"
+    "$JAVA_BIN" -cp java/out Marduk --iso-png "$MUNDO1/cidade.obj" \
+        "$MUNDO1/cidade.mtl" /tmp/marduk-iso-validacao.png
+    [ -s /tmp/marduk-iso-validacao.png ] || falha "isometrico Java nao renderizou"
+    echo "java ok: interface compila, mapa e isometrico renderizam"
 else
     echo "java nao encontrado, preview nao conferido nesta maquina"
 fi
