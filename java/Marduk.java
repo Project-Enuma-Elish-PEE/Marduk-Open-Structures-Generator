@@ -187,7 +187,7 @@ public class Marduk {
     final JTextField campoEet = new JTextField(detectarEet());
     final JTextField campoComandoEet = new JTextField("./run.sh {mundo} --marduk {cidade}");
     final JTextArea log = new JTextArea();
-    final JLabel status = new JLabel("Escolha um enki.bin ou gere a cidade local.");
+    final JTextArea status = new JTextArea("Escolha um enki.bin ou gere a cidade local.");
     final PainelImagem painelMapa = new PainelImagem(
             "Sem mundo carregado. Escolha um enki.bin para ver o mapa.");
     final PainelImagem painelIso = new PainelImagem(
@@ -212,7 +212,8 @@ public class Marduk {
         PainelImagem(String vazio) {
             this.vazio = vazio;
             setBackground(new Color(24, 28, 36));
-            setPreferredSize(new Dimension(760, 620));
+            setPreferredSize(new Dimension(720, 620));
+            setMinimumSize(new Dimension(320, 260));
         }
         void mostrar(BufferedImage img) {
             imagem = img;
@@ -222,7 +223,23 @@ public class Marduk {
             super.paintComponent(g);
             if (imagem == null) {
                 g.setColor(new Color(200, 205, 215));
-                g.drawString(vazio, 24, 40);
+                FontMetrics fm = g.getFontMetrics();
+                int larguraMax = Math.max(80, getWidth() - 48);
+                int y = 40;
+                StringBuilder linhaAtual = new StringBuilder();
+                for (String palavra : vazio.split(" ")) {
+                    String candidata = linhaAtual.length() == 0
+                            ? palavra : linhaAtual + " " + palavra;
+                    if (fm.stringWidth(candidata) > larguraMax
+                            && linhaAtual.length() > 0) {
+                        g.drawString(linhaAtual.toString(), 24, y);
+                        y += fm.getHeight() + 4;
+                        linhaAtual = new StringBuilder(palavra);
+                    } else {
+                        linhaAtual = new StringBuilder(candidata);
+                    }
+                }
+                if (linhaAtual.length() > 0) g.drawString(linhaAtual.toString(), 24, y);
                 return;
             }
             double escala = Math.min((double) getWidth() / imagem.getWidth(),
@@ -240,19 +257,20 @@ public class Marduk {
         });
     }
 
-    JPanel linha(String rotulo, JComponent campo, JButton botao) {
-        JPanel p = new JPanel(new BorderLayout(6, 0));
-        JLabel l = new JLabel(rotulo);
-        l.setPreferredSize(new Dimension(150, 24));
-        p.add(l, BorderLayout.WEST);
-        p.add(campo, BorderLayout.CENTER);
-        if (botao != null) p.add(botao, BorderLayout.EAST);
-        p.setMaximumSize(new Dimension(Integer.MAX_VALUE, 32));
-        return p;
+    static void prepararCampo(JComponent campo) {
+        campo.setMinimumSize(new Dimension(150, 30));
+        campo.setPreferredSize(new Dimension(235, 30));
+    }
+
+    static void prepararBotao(JButton botao) {
+        botao.setMinimumSize(new Dimension(104, 32));
+        botao.setPreferredSize(new Dimension(108, 32));
+        botao.setMargin(new Insets(4, 10, 4, 10));
     }
 
     JButton botaoEscolher(JTextField campo, boolean pasta, Runnable depois) {
         JButton b = new JButton("Escolher");
+        prepararBotao(b);
         b.addActionListener(e -> {
             JFileChooser fc = new JFileChooser(
                     campo.getText().isBlank() ? "." : campo.getText());
@@ -269,22 +287,76 @@ public class Marduk {
     JFrame frame;
     JFrame thisFrame() { return frame; }
 
-    void montar() {
-        frame = new JFrame("Marduk Open Structures Generator");
-        frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+    JSplitPane montarPainel() {
         comboNucleos.setEditable(true);
+        for (JComponent campo : new JComponent[]{campoBin, campoSemente,
+                campoPesos, comboEstilo, comboNucleos, campoSaida,
+                campoEet, campoComandoEet}) prepararCampo(campo);
         campoCentroX.setEnabled(false);
         campoCentroZ.setEnabled(false);
+        campoCentroX.setMinimumSize(new Dimension(72, 30));
+        campoCentroZ.setMinimumSize(new Dimension(72, 30));
         centroManual.addActionListener(e -> {
             campoCentroX.setEnabled(centroManual.isSelected());
             campoCentroZ.setEnabled(centroManual.isSelected());
         });
 
-        JPanel controles = new JPanel();
-        controles.setLayout(new BoxLayout(controles, BoxLayout.Y_AXIS));
-        controles.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
-        controles.add(linha("Mundo enki.bin", campoBin,
-                botaoEscolher(campoBin, false, this::carregarMapa)));
+        JPanel controles = new JPanel(new GridBagLayout());
+        controles.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
+        controles.setMinimumSize(new Dimension(455, 0));
+        controles.setPreferredSize(new Dimension(515, 760));
+        // Cada linha: rotulo fixo, campo elastico e botao inteiro. Nada
+        // depende da largura preferida gigante de JTextField sem colunas.
+        int[] y = {0};
+        class Formulario {
+            void linha(String rotulo, JComponent campo, JButton botao) {
+                GridBagConstraints g = new GridBagConstraints();
+                g.gridy = y[0]++;
+                g.insets = new Insets(4, 4, 4, 4);
+                g.anchor = GridBagConstraints.WEST;
+                g.fill = GridBagConstraints.HORIZONTAL;
+                g.gridx = 0;
+                g.weightx = 0;
+                JLabel l = new JLabel(rotulo);
+                l.setMinimumSize(new Dimension(122, 30));
+                l.setPreferredSize(new Dimension(122, 30));
+                controles.add(l, g);
+                g.gridx = 1;
+                g.weightx = 1;
+                controles.add(campo, g);
+                g.gridx = 2;
+                g.weightx = 0;
+                if (botao != null) controles.add(botao, g);
+                else controles.add(Box.createHorizontalStrut(108), g);
+            }
+            void larga(JComponent componente) {
+                GridBagConstraints g = new GridBagConstraints();
+                g.gridy = y[0]++;
+                g.gridx = 0;
+                g.gridwidth = 3;
+                g.weightx = 1;
+                g.insets = new Insets(4, 4, 4, 4);
+                g.anchor = GridBagConstraints.WEST;
+                g.fill = GridBagConstraints.HORIZONTAL;
+                controles.add(componente, g);
+            }
+            void secundaria(JButton botao) {
+                prepararBotao(botao);
+                botao.setPreferredSize(new Dimension(260, 32));
+                GridBagConstraints g = new GridBagConstraints();
+                g.gridy = y[0]++;
+                g.gridx = 1;
+                g.gridwidth = 2;
+                g.weightx = 1;
+                g.insets = new Insets(2, 4, 4, 4);
+                g.fill = GridBagConstraints.HORIZONTAL;
+                controles.add(botao, g);
+            }
+        }
+        Formulario f = new Formulario();
+
+        f.linha("Mundo enki.bin", campoBin,
+                botaoEscolher(campoBin, false, this::carregarMapa));
         JButton limparBin = new JButton("Cidade local, sem mundo");
         limparBin.addActionListener(e -> {
             campoBin.setText("");
@@ -294,36 +366,52 @@ public class Marduk {
             painelMapa.mostrar(null);
             status.setText("Cidade local: coordenadas locais, origem no zigurate.");
         });
-        controles.add(linha("", limparBin, null));
-        controles.add(linha("Semente", campoSemente, null));
+        f.secundaria(limparBin);
+        f.linha("Semente", campoSemente, null);
+        f.linha("Pesos", campoPesos, botaoEscolher(campoPesos, false, null));
         JButton editarPesos = new JButton("Editar pesos");
         editarPesos.addActionListener(e -> editarPesos());
-        JPanel pesosLinha = linha("Pesos", campoPesos,
-                botaoEscolher(campoPesos, false, null));
-        controles.add(pesosLinha);
-        controles.add(linha("", editarPesos, null));
-        controles.add(linha("Estilo", comboEstilo, null));
-        controles.add(linha("Nucleos", comboNucleos, null));
-        controles.add(linha("Pasta de saida", campoSaida,
-                botaoEscolher(campoSaida, true, null)));
-        JPanel centroLinha = new JPanel(new BorderLayout(6, 0));
-        centroLinha.add(centroManual, BorderLayout.WEST);
-        JPanel centroCampos = new JPanel(new GridLayout(1, 4, 4, 0));
-        centroCampos.add(new JLabel("x m"));
-        centroCampos.add(campoCentroX);
-        centroCampos.add(new JLabel("z m"));
-        centroCampos.add(campoCentroZ);
-        centroLinha.add(centroCampos, BorderLayout.CENTER);
-        centroLinha.setMaximumSize(new Dimension(Integer.MAX_VALUE, 32));
-        controles.add(centroLinha);
-        controles.add(linha("Pasta do EET", campoEet,
-                botaoEscolher(campoEet, true, null)));
-        controles.add(linha("Comando do EET", campoComandoEet, null));
-        JLabel dicaEet = new JLabel(
-                "<html>{mundo} e o enki.bin, {cidade} e o cidade.obj gerado, "
-                + "{saida} e a pasta. Ajuste se o run.sh do EET pedir outra forma.</html>");
-        dicaEet.setMaximumSize(new Dimension(Integer.MAX_VALUE, 44));
-        controles.add(dicaEet);
+        f.secundaria(editarPesos);
+        f.linha("Estilo", comboEstilo, null);
+        f.linha("Nucleos", comboNucleos, null);
+        f.linha("Pasta de saida", campoSaida,
+                botaoEscolher(campoSaida, true, null));
+
+        JPanel centroCampos = new JPanel(new GridBagLayout());
+        GridBagConstraints cg = new GridBagConstraints();
+        cg.insets = new Insets(0, 2, 0, 2);
+        cg.fill = GridBagConstraints.HORIZONTAL;
+        cg.gridx = 0; centroCampos.add(new JLabel("x m"), cg);
+        cg.gridx = 1; cg.weightx = 1; centroCampos.add(campoCentroX, cg);
+        cg.gridx = 2; cg.weightx = 0; centroCampos.add(new JLabel("z m"), cg);
+        cg.gridx = 3; cg.weightx = 1; centroCampos.add(campoCentroZ, cg);
+        // Checkbox ocupa a coluna do rotulo, campos ocupam o resto.
+        GridBagConstraints gCentro = new GridBagConstraints();
+        gCentro.gridy = y[0]++;
+        gCentro.insets = new Insets(4, 4, 4, 4);
+        gCentro.anchor = GridBagConstraints.WEST;
+        gCentro.fill = GridBagConstraints.HORIZONTAL;
+        gCentro.gridx = 0;
+        controles.add(centroManual, gCentro);
+        gCentro.gridx = 1;
+        gCentro.gridwidth = 2;
+        gCentro.weightx = 1;
+        controles.add(centroCampos, gCentro);
+
+        f.linha("Pasta do EET", campoEet,
+                botaoEscolher(campoEet, true, null));
+        f.linha("Comando do EET", campoComandoEet, null);
+
+        JTextArea dicaEet = new JTextArea(
+                "{mundo} e o enki.bin, {cidade} e o cidade.obj gerado, "
+                + "{saida} e a pasta. Ajuste se o run.sh do EET pedir outra forma.");
+        dicaEet.setEditable(false);
+        dicaEet.setLineWrap(true);
+        dicaEet.setWrapStyleWord(true);
+        dicaEet.setOpaque(false);
+        dicaEet.setRows(3);
+        dicaEet.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 13));
+        f.larga(dicaEet);
 
         botaoGerar = new JButton("Gerar cidade");
         botaoGerar.setFont(botaoGerar.getFont().deriveFont(Font.BOLD, 15f));
@@ -332,35 +420,101 @@ public class Marduk {
         botaoSalvar.addActionListener(e -> salvarSaida());
         JButton botaoEet = new JButton("Abrir no EET");
         botaoEet.addActionListener(e -> abrirNoEet());
-        JPanel botoes = new JPanel(new GridLayout(1, 3, 6, 0));
+        for (JButton b : new JButton[]{botaoGerar, botaoSalvar, botaoEet}) {
+            prepararBotao(b);
+            b.setPreferredSize(new Dimension(150, 42));
+            b.setMinimumSize(new Dimension(132, 42));
+        }
+        JPanel botoes = new JPanel(new GridLayout(1, 3, 8, 0));
         botoes.add(botaoGerar);
         botoes.add(botaoSalvar);
         botoes.add(botaoEet);
-        botoes.setMaximumSize(new Dimension(Integer.MAX_VALUE, 40));
-        controles.add(Box.createVerticalStrut(8));
-        controles.add(botoes);
-        controles.add(Box.createVerticalStrut(8));
-        status.setMaximumSize(new Dimension(Integer.MAX_VALUE, 60));
-        controles.add(status);
-        controles.add(Box.createVerticalGlue());
+        botoes.setMinimumSize(new Dimension(412, 42));
+        f.larga(botoes);
+
+        status.setEditable(false);
+        status.setLineWrap(true);
+        status.setWrapStyleWord(true);
+        status.setOpaque(false);
+        status.setRows(3);
+        status.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 13));
+        f.larga(status);
+
+        // Espaco elastico no fim sem empurrar os controles para fora.
+        GridBagConstraints gFim = new GridBagConstraints();
+        gFim.gridy = y[0]++;
+        gFim.gridx = 0;
+        gFim.gridwidth = 3;
+        gFim.weighty = 1;
+        controles.add(Box.createVerticalGlue(), gFim);
 
         log.setEditable(false);
         log.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 12));
         JTabbedPane abas = new JTabbedPane();
+        abas.setMinimumSize(new Dimension(360, 320));
         abas.addTab("Mapa do mundo", painelMapa);
         abas.addTab("Isometrico", painelIso);
         abas.addTab("Log", new JScrollPane(log));
 
         JScrollPane rolagem = new JScrollPane(controles);
-        rolagem.setPreferredSize(new Dimension(430, 700));
-        frame.setLayout(new BorderLayout());
-        frame.add(rolagem, BorderLayout.WEST);
-        frame.add(abas, BorderLayout.CENTER);
+        rolagem.setMinimumSize(new Dimension(478, 420));
+        rolagem.setPreferredSize(new Dimension(530, 760));
+        rolagem.getVerticalScrollBar().setUnitIncrement(18);
+        rolagem.getHorizontalScrollBar().setUnitIncrement(18);
+
+        JSplitPane divisao = new JSplitPane(
+                JSplitPane.HORIZONTAL_SPLIT, rolagem, abas);
+        divisao.setResizeWeight(0.42);
+        divisao.setDividerLocation(545);
+        divisao.setContinuousLayout(true);
+        divisao.setOneTouchExpandable(true);
+        return divisao;
+    }
+
+    void montar() {
+        frame = new JFrame("Marduk Open Structures Generator");
+        frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+        frame.setContentPane(montarPainel());
+        frame.setMinimumSize(new Dimension(1020, 680));
         frame.setSize(1280, 820);
         frame.setLocationRelativeTo(null);
         frame.setVisible(true);
         registrar("Marduk pronto. Binario esperado em target/release/marduk.");
         recarregarPreview();
+    }
+
+    static void aplicarTema() {
+        try {
+            UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
+        } catch (Exception ignorado) {
+            // Metal padrao continua utilizavel.
+        }
+    }
+
+    static void renderizarInterfacePng(Path saida, int largura, int altura)
+            throws Exception {
+        aplicarTema();
+        Marduk app = new Marduk();
+        JSplitPane painel = app.montarPainel();
+        painel.setSize(largura, altura);
+        painel.addNotify();
+        painel.setDividerLocation(545);
+        painel.validate();
+        painel.doLayout();
+        // Segunda passada: JScrollPane e JSplitPane ajustam filhos no
+        // primeiro layout, o screenshot precisa do tamanho final.
+        painel.validate();
+        painel.doLayout();
+        BufferedImage img = new BufferedImage(
+                largura, altura, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = img.createGraphics();
+        g.setColor(UIManager.getColor("Panel.background"));
+        g.fillRect(0, 0, largura, altura);
+        painel.paintAll(g);
+        g.dispose();
+        if (saida.getParent() != null) Files.createDirectories(saida.getParent());
+        ImageIO.write(img, "png", saida.toFile());
+        System.out.println("interface " + saida + " " + largura + "x" + altura);
     }
 
     void editarPesos() {
@@ -643,6 +797,7 @@ public class Marduk {
             System.out.println("uso: Marduk            abre a interface");
             System.out.println("     Marduk --mapa-png mundo.bin manifesto.json|- mapa.png");
             System.out.println("     Marduk --iso-png cidade.obj cidade.mtl iso.png");
+            System.out.println("     Marduk --interface-png interface.png [largura altura]");
             return;
         }
         if (args.length == 4 && args[0].equals("--mapa-png")) {
@@ -668,6 +823,13 @@ public class Marduk {
                     + Math.round(PreviewEditor.centroZ));
             return;
         }
+        if (args.length >= 2 && args[0].equals("--interface-png")) {
+            int largura = args.length >= 4 ? Integer.parseInt(args[2]) : 1280;
+            int altura = args.length >= 4 ? Integer.parseInt(args[3]) : 820;
+            renderizarInterfacePng(Paths.get(args[1]), largura, altura);
+            return;
+        }
+        aplicarTema();
         SwingUtilities.invokeLater(() -> new Marduk().montar());
     }
 }

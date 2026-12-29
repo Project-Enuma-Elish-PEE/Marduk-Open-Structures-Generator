@@ -146,7 +146,13 @@ if command -v "$JAVAC_BIN" >/dev/null 2>&1 && command -v "$JAVA_BIN" >/dev/null 
     "$JAVA_BIN" -cp java/out Marduk --iso-png "$MUNDO1/cidade.obj" \
         "$MUNDO1/cidade.mtl" /tmp/marduk-iso-validacao.png
     [ -s /tmp/marduk-iso-validacao.png ] || falha "isometrico Java nao renderizou"
-    echo "java ok: interface compila, mapa e isometrico renderizam"
+    "$JAVA_BIN" -Djava.awt.headless=true -cp java/out Marduk \
+        --interface-png /tmp/marduk-interface-validacao.png 1280 820
+    [ -s /tmp/marduk-interface-validacao.png ] || falha "interface Java nao renderizou"
+    "$JAVA_BIN" -Djava.awt.headless=true -cp java/out Marduk \
+        --interface-png /tmp/marduk-interface-minima.png 1020 680
+    [ -s /tmp/marduk-interface-minima.png ] || falha "interface minima nao renderizou"
+    echo "java ok: interface compila e renderiza, mapa e isometrico renderizam"
 else
     echo "java nao encontrado, preview nao conferido nesta maquina"
 fi

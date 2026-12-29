@@ -194,6 +194,8 @@ SAIDA_MUNDO="${TMPDIR:-/tmp}/marduk-amostra-mundo"
     "$SAIDA_MUNDO/manifesto.json" amostras/mapa-mundo.png
 "$JAVA_BIN" -cp java/out Marduk --iso-png "$SAIDA_MUNDO/cidade.obj" \
     "$SAIDA_MUNDO/cidade.mtl" amostras/cidade-mundo.png
+"$JAVA_BIN" -Djava.awt.headless=true -cp java/out Marduk \
+    --interface-png amostras/interface.png 1280 820
 echo "amostras regeneradas em amostras/"
 
 if [ "$MODO" = "preview" ]; then
