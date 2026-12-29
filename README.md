@@ -83,24 +83,30 @@ quebradas.
 ## Garantias medidas
 
 Semente 7, 1 nucleo, capital local em escala de cidade de verdade:
-muralha de 416 m de lado, raio de pegada de 320 m, casa continua em
-escala humana, porta de 2,6 m e pe direito de 3,4 m por andar.
+muralha de 520 m de lado, raio de pegada de 400 m, quadra de 30 m,
+rua de 7 m em terra batida e casa em escala humana, porta de 2,4 m
+para olho a 1,75 m e pe direito de 3,6 m por andar. Fator
+proporcional unico de 1,25: pegada, quadra, rua, praca, casa,
+mercado, templo, muralha e zigurate crescem juntos, sem estrutura
+gigante solta nem cidade so para o lado.
 
-- 572 objetos, 439 casas e 439 hashes de casa unicos: nenhuma casa
+- 556 objetos, 427 casas e 427 hashes de casa unicos: nenhuma casa
   repetida, a entropia e por objeto.
-- 161028 pares de colisao conferidos, maior transposicao 0 m2.
+- 152076 pares de colisao conferidos, maior transposicao 0 m2.
 - Conectividade por BFS no grafo de avenidas, passeio do cais, pontes e
-  portas: 572 de 572 conectados. Canal so atravessa onde tem ponte.
-- 331192 vertices, 175392 triangulos no LOD0 e 125268 no LOD1.
+  portas: 556 de 556 conectados. Canal so atravessa onde tem ponte.
+- 362637 vertices, 190815 triangulos no LOD0 e 130943 no LOD1.
 - Geracao completa com LOD0, LOD1 e prova de determinismo: cerca de
-  0,75 s em 1 nucleo. Hash de malha igual nas duas geracoes.
+  0,8 s em 1 nucleo. Hash de malha igual nas duas geracoes.
 - Auditoria da malha no manifesto: 0 degeneradas, 0 faces duplicadas.
-- Instancias contadas: 5010 ameias, 3850 vaos em arco, 718 colunas com
-  capitel, 97 abobadas, 4 escadarias, 2 cupulas e 3 pontes em arco.
+- Instancias contadas: 5996 ameias, 3737 vaos em arco, 694 colunas com
+  capitel, 93 abobadas, 4 escadarias, 2 cupulas e 3 pontes em arco.
 - Custo raster medio do Fortran: 1,482656.
 
-Pegada por tipo, raio em metros: capital 320, cidade 264, vila 184,
-aldeia 136 e povoado 104. A quantidade de assentamentos por mundo
+Pegada por tipo, raio em metros: capital 400, cidade 330, vila 230,
+aldeia 170 e povoado 130. Casa de 9 a 12,4 m de largura, mercado de
+13,6 a 14,6 m, palacio de 25 a 29 m, zigurate de base 44 a 50 m,
+muralha de 10,8 m de altura e torre de 18 a 26 m. A quantidade de assentamentos por mundo
 caiu junto para o desempenho nao explodir: mundo de 12000 m tem 19
 assentamentos maiores em vez de 25 pequenininhos, teto de 24.
 
@@ -109,13 +115,13 @@ Assentamentos no mundo fixture de `validar.sh`, grade 513, lado
 
 - 6 assentamentos espalhados pelo mundo: 1 capital, 1 cidade, 1 vila,
   2 aldeias e 1 povoado. Capital em 2480,3192, cota base 24,3 m,
-  510 objetos e 390 casas so nela.
-- Somados: 1437 objetos, 1086 casas unicas, transposicao 0,
-  conectados 1437 de 1437, 339368 triangulos no LOD0 e 278724 no
+  449 objetos e 343 casas so nela.
+- Somados: 1325 objetos, 999 casas unicas, transposicao 0,
+  conectados 1325 de 1325, 333270 triangulos no LOD0 e 262974 no
   LOD1, cerca de 1,6 s de geracao.
 - OBJ em coordenadas do mundo, um grupo `o assentamento_<i>_<tipo>`
   por assentamento nos dois LODs, capital primeiro.
-- Centro manual da capital em cima do rio da fixture, 2500,2048: 130
+- Centro manual da capital em cima do rio da fixture, 2500,2048: 158
   lotes rejeitados pelo terreno, contados no manifesto, os outros
   assentamentos seguem espalhados e as garantias ficam de pe.
 - Mundo de grade 8100 entra amostrado por seek de linha, sem carregar
@@ -227,11 +233,13 @@ AGPL-3.0, igual a Ishtar e ao EET. Texto completo em `LICENSE`.
 
 ## Escala humana, agua perto e sem disco
 
-Casa segue a escala do player, olho a 1,75 m: porta de 2,6 m, pe
-direito de 3,4 m por andar, um andar com 3,8 a 4,6 m de parede e
-dois andares com 7,4 a 8,6 m, janela por andar e faixa na laje.
-Mercado, palacio, torre, muralha e zigurate subiram junto, raio dos
-assentamentos um pouco maior.
+Casa segue a escala do player, olho a 1,75 m: porta de 2,4 m, pe
+direito de 3,6 m por andar, um andar com 4,2 a 5,2 m de parede e
+dois andares com 8,0 a 9,4 m, janela por andar e faixa na laje.
+Tudo cresce pelo mesmo fator proporcional de 1,25: quadra de 30 m,
+rua de 7 m, praca, mercado, palacio, torre, muralha, canal, ponte,
+zigurate e raio dos assentamentos. Rua e terra batida em material
+proprio, areia e pedra mais fundas, sem chao branco estourado.
 
 Sitio nasce perto de agua: distancia ate rio, lago ou mar do Enki
 entra na nota e na selecao, capital e cidade com corrego do canal

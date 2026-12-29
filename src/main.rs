@@ -20,15 +20,16 @@ extern "C" {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Mat { Parede, Parede2, Tijolo, Azul, Ouro, Madeira, Pedra, Escuro, Telhado, Tecido, Folha, Areia, Grama, Agua }
-const MATS: [(Mat,&str,[u8;3]);14] = [
+enum Mat { Parede, Parede2, Tijolo, Azul, Ouro, Madeira, Pedra, Escuro, Telhado, Tecido, Folha, Areia, Grama, Agua, Rua }
+const MATS: [(Mat,&str,[u8;3]);15] = [
     (Mat::Parede,"parede",[232,190,128]),(Mat::Parede2,"parede2",[214,158,96]),
     (Mat::Tijolo,"tijolo",[188,96,58]),(Mat::Azul,"azul_lapis",[28,84,210]),
     (Mat::Ouro,"ouro",[250,188,40]),(Mat::Madeira,"madeira",[122,76,42]),
-    (Mat::Pedra,"pedra",[176,164,140]),(Mat::Escuro,"vao_escuro",[38,30,42]),
+    (Mat::Pedra,"pedra",[152,140,118]),(Mat::Escuro,"vao_escuro",[38,30,42]),
     (Mat::Telhado,"telhado",[166,84,48]),(Mat::Tecido,"tecido",[214,44,66]),
-    (Mat::Folha,"folha",[42,168,74]),(Mat::Areia,"areia",[240,210,140]),
-    (Mat::Grama,"grama",[92,190,82]),(Mat::Agua,"agua",[36,150,220])];
+    (Mat::Folha,"folha",[42,168,74]),(Mat::Areia,"areia",[198,166,112]),
+    (Mat::Grama,"grama",[76,152,68]),(Mat::Agua,"agua",[36,150,220]),
+    (Mat::Rua,"rua",[166,130,90])];
 fn mat_id(m: Mat) -> usize { MATS.iter().position(|x| x.0 == m).unwrap() }
 
 // Estilo muda paleta do MTL e a gramatica do telhado de verdade: peso de
@@ -37,33 +38,33 @@ fn mat_id(m: Mat) -> usize { MATS.iter().position(|x| x.0 == m).unwrap() }
 #[derive(Clone)]
 struct Estilo {
     nome: &'static str,
-    paleta: [[u8; 3]; 14],
+    paleta: [[u8; 3]; 15],
     telhados: [u32; 3],
     faixa: f32,
     parede2: f32,
 }
 fn estilo_por_nome(nome: &str) -> Option<Estilo> {
-    let base: [[u8; 3]; 14] = [
+    let base: [[u8; 3]; 15] = [
         [232,190,128],[214,158,96],[188,96,58],[28,84,210],[250,188,40],
-        [122,76,42],[176,164,140],[38,30,42],[166,84,48],[214,44,66],
-        [42,168,74],[240,210,140],[92,190,82],[36,150,220]];
+        [122,76,42],[152,140,118],[38,30,42],[166,84,48],[214,44,66],
+        [42,168,74],[198,166,112],[76,152,68],[36,150,220],[166,130,90]];
     match nome {
         "mesopotamico" => Some(Estilo { nome: "mesopotamico", paleta: base,
             telhados: [1, 1, 1], faixa: 0.62, parede2: 0.5 }),
         "vila" => Some(Estilo { nome: "vila", paleta: [
             [238,214,170],[205,150,105],[170,82,52],[64,110,160],[220,170,70],
-            [110,72,40],[168,156,138],[40,32,30],[150,62,42],[190,70,70],
-            [58,150,70],[232,205,150],[96,175,80],[50,140,205]],
+            [110,72,40],[150,138,118],[40,32,30],[150,62,42],[190,70,70],
+            [58,150,70],[205,178,128],[80,148,70],[50,140,205],[158,124,88]],
             telhados: [1, 6, 3], faixa: 0.25, parede2: 0.45 }),
         "deserto" => Some(Estilo { nome: "deserto", paleta: [
             [240,214,160],[222,178,116],[196,130,78],[36,120,170],[245,190,60],
-            [130,92,54],[205,184,150],[52,40,34],[205,160,100],[200,90,50],
-            [90,150,80],[245,220,165],[170,180,110],[40,160,210]],
+            [130,92,54],[178,160,130],[52,40,34],[205,160,100],[200,90,50],
+            [90,150,80],[210,184,132],[140,152,92],[40,160,210],[184,150,104]],
             telhados: [8, 1, 1], faixa: 0.35, parede2: 0.6 }),
         "costeiro" => Some(Estilo { nome: "costeiro", paleta: [
             [246,242,230],[226,214,190],[180,105,75],[20,95,200],[240,190,70],
-            [105,75,50],[190,188,180],[34,42,54],[90,130,170],[40,150,190],
-            [50,165,95],[242,226,180],[95,195,110],[30,165,225]],
+            [105,75,50],[164,162,154],[34,42,54],[90,130,170],[40,150,190],
+            [50,165,95],[210,192,150],[78,160,92],[30,165,225],[172,148,116]],
             telhados: [1, 3, 6], faixa: 0.8, parede2: 0.25 }),
         _ => None,
     }
@@ -362,6 +363,11 @@ impl Rng { fn next(&mut self)->u64{self.0=splitmix(self.0);self.0}
 
 #[derive(Clone)]
 struct Arquetipo { nome:&'static str, base:u32, centro:u32, margem:u32, custo:u32 }
+// Escala proporcional unica: quadra de 30 m, rua de 7 m, lote com
+// casa de 9 a 12 m e cidade com raio na mesma proporcao. Porta fica
+// humana, 2,4 m para olho a 1,75 m, sem virar portal monumental.
+const PASSO_QUADRA: f32 = 30.0;
+const LARGURA_RUA: f32 = 7.0;
 const REGISTRO:[&str;8]=["casa","mercado","palacio","templo","torre","muro","ponte","ruina"];
 fn ler_pesos(path:&str)->Result<(u32,Vec<Arquetipo>,u64),String> {
     let txt=fs::read_to_string(path)
@@ -462,29 +468,29 @@ struct Perfil {
 impl Perfil {
     fn por_tipo(tipo: &str) -> Perfil {
         match tipo {
-            "capital" => Perfil { raio: 320.0, meia: 208.0, trans_inicio: 224.0,
-                trans_fim: 304.0, muralha: true, monumental: true,
+            "capital" => Perfil { raio: 400.0, meia: 260.0, trans_inicio: 280.0,
+                trans_fim: 380.0, muralha: true, monumental: true,
                 zigurate: true, canal: true, densidade: 0.62 },
-            "cidade" => Perfil { raio: 264.0, meia: 168.0, trans_inicio: 184.0,
-                trans_fim: 248.0, muralha: true, monumental: true,
+            "cidade" => Perfil { raio: 330.0, meia: 210.0, trans_inicio: 230.0,
+                trans_fim: 310.0, muralha: true, monumental: true,
                 zigurate: true, canal: true, densidade: 0.58 },
-            "vila" => Perfil { raio: 184.0, meia: 128.0, trans_inicio: 140.0,
-                trans_fim: 176.0, muralha: false, monumental: false,
+            "vila" => Perfil { raio: 230.0, meia: 160.0, trans_inicio: 175.0,
+                trans_fim: 220.0, muralha: false, monumental: false,
                 zigurate: true, canal: false, densidade: 0.52 },
-            "aldeia" => Perfil { raio: 136.0, meia: 96.0, trans_inicio: 104.0,
-                trans_fim: 128.0, muralha: false, monumental: false,
+            "aldeia" => Perfil { raio: 170.0, meia: 120.0, trans_inicio: 130.0,
+                trans_fim: 160.0, muralha: false, monumental: false,
                 zigurate: false, canal: false, densidade: 0.62 },
-            _ => Perfil { raio: 104.0, meia: 72.0, trans_inicio: 80.0,
-                trans_fim: 100.0, muralha: false, monumental: false,
+            _ => Perfil { raio: 130.0, meia: 90.0, trans_inicio: 100.0,
+                trans_fim: 125.0, muralha: false, monumental: false,
                 zigurate: false, canal: false, densidade: 0.85 },
         }
     }
-    fn canal_z(&self) -> f32 { (self.meia * 0.69 / 24.0).round() * 24.0 }
+    fn canal_z(&self) -> f32 { (self.meia * 0.69 / PASSO_QUADRA).round() * PASSO_QUADRA }
     fn pontes(&self) -> [f32; 3] {
-        let p = (self.meia / 2.0 / 24.0).round() * 24.0;
+        let p = (self.meia / 2.0 / PASSO_QUADRA).round() * PASSO_QUADRA;
         [-p, 0.0, p]
     }
-    fn grade(&self) -> i32 { (self.meia / 24.0).ceil() as i32 }
+    fn grade(&self) -> i32 { (self.meia / PASSO_QUADRA).ceil() as i32 }
 }
 struct Contexto {
     estilo: Estilo,
@@ -1555,18 +1561,18 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto,
     // capital e cidade tem canal; assentamento menor nao.
     let canal_passos=if perfil.canal{((perfil.meia+24.0)*2.0/8.0) as i32}else{0};
     for i in 0..canal_passos { let x=-(perfil.meia+24.0)+i as f32*8.0;
-        m.quad([x,base-0.68,canal_z-7.0],[x+8.0,base-0.68,canal_z-7.0],
-               [x+8.0,base-0.68,canal_z+7.0],[x,base-0.68,canal_z+7.0],Mat::Pedra);
-        m.quad([x,base-0.42,canal_z-6.4],[x+8.0,base-0.42,canal_z-6.4],
-               [x+8.0,base-0.42,canal_z+6.4],[x,base-0.42,canal_z+6.4],Mat::Agua);
-        for lado in [-7.0f32,7.0] {
+        m.quad([x,base-0.68,canal_z-8.8],[x+8.0,base-0.68,canal_z-8.8],
+               [x+8.0,base-0.68,canal_z+8.8],[x,base-0.68,canal_z+8.8],Mat::Pedra);
+        m.quad([x,base-0.42,canal_z-8.0],[x+8.0,base-0.42,canal_z-8.0],
+               [x+8.0,base-0.42,canal_z+8.0],[x,base-0.42,canal_z+8.0],Mat::Agua);
+        for lado in [-8.8f32,8.8] {
             let z=canal_z+lado;
             frustum(&mut m,tr(x+4.0,z,base-0.7),8.05,1.4,0.0,0.82,0.12,Mat::Pedra);
         }
-        m.quad([x,base+0.10,canal_z-8.2],[x+8.0,base+0.10,canal_z-8.2],
-               [x+8.0,base+0.10,canal_z-6.6],[x,base+0.10,canal_z-6.6],Mat::Pedra);
-        m.quad([x,base+0.10,canal_z+6.6],[x+8.0,base+0.10,canal_z+6.6],
-               [x+8.0,base+0.10,canal_z+8.2],[x,base+0.10,canal_z+8.2],Mat::Pedra);
+        m.quad([x,base+0.10,canal_z-10.3],[x+8.0,base+0.10,canal_z-10.3],
+               [x+8.0,base+0.10,canal_z-8.3],[x,base+0.10,canal_z-8.3],Mat::Pedra);
+        m.quad([x,base+0.10,canal_z+8.3],[x+8.0,base+0.10,canal_z+8.3],
+               [x+8.0,base+0.10,canal_z+10.3],[x,base+0.10,canal_z+10.3],Mat::Pedra);
     }
     // Corrego ate a fonte do Enki: leito de pedra, agua por cima e
     // margem de areia seguindo o terreno real, descendo do canal ate
@@ -1602,39 +1608,39 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto,
             }
         }
     }
-    // Ruas: avenidas a cada 24 m, sem avenida dentro do canal. Passeio do
+    // Ruas: avenidas a cada 30 m, 7 m de largura em terra batida, sem avenida dentro do canal. Passeio do
     // cais dos dois lados e estrada saindo pelos quatro portoes.
     let limite=if perfil.muralha{perfil.meia}else{ext};
-    for k in -perfil.grade()..=perfil.grade() { let c=k as f32*24.0;
+    for k in -perfil.grade()..=perfil.grade() { let c=k as f32*PASSO_QUADRA;
         if c.abs()>ext-4.0 { continue; }
         let ponte=perfil.canal && pontes.contains(&c);
         let sul=if c==0.0{-ext}else{-limite};
         let norte=if c==0.0{ext}else{limite};
         if perfil.canal {
-            faixa_rua_y(&mut m,c,sul,c,if ponte{canal_z-12.5}else{canal_z-7.0},5.5,Mat::Areia,0.14,ctx);
-            faixa_rua_y(&mut m,c,if ponte{canal_z+12.5}else{canal_z+7.0},c,norte,5.5,Mat::Areia,0.14,ctx);
+            faixa_rua_y(&mut m,c,sul,c,if ponte{canal_z-15.6}else{canal_z-8.8},LARGURA_RUA,Mat::Rua,0.14,ctx);
+            faixa_rua_y(&mut m,c,if ponte{canal_z+15.6}else{canal_z+8.8},c,norte,LARGURA_RUA,Mat::Rua,0.14,ctx);
         } else {
-            faixa_rua_y(&mut m,c,sul,c,norte,5.5,Mat::Areia,0.14,ctx);
+            faixa_rua_y(&mut m,c,sul,c,norte,LARGURA_RUA,Mat::Rua,0.14,ctx);
         }
         if (c-canal_z).abs()>1.0 || !perfil.canal {
             let oeste=if c==0.0{-ext}else{-limite};
             let leste=if c==0.0{ext}else{limite};
-            faixa_rua_y(&mut m,oeste,c,leste,c,5.5,Mat::Areia,0.11,ctx);
+            faixa_rua_y(&mut m,oeste,c,leste,c,LARGURA_RUA,Mat::Rua,0.11,ctx);
         }
     }
     if perfil.canal {
-        faixa_rua_y(&mut m,-perfil.meia,canal_z-10.5,perfil.meia,canal_z-10.5,6.0,Mat::Pedra,0.18,ctx);
-        faixa_rua_y(&mut m,-perfil.meia,canal_z+12.0,perfil.meia,canal_z+12.0,6.0,Mat::Pedra,0.18,ctx);
+        faixa_rua_y(&mut m,-perfil.meia,canal_z-13.1,perfil.meia,canal_z-13.1,6.0,Mat::Pedra,0.18,ctx);
+        faixa_rua_y(&mut m,-perfil.meia,canal_z+15.0,perfil.meia,canal_z+15.0,6.0,Mat::Pedra,0.18,ctx);
     }
     // Praca do zigurate, ou pracinha do assentamento menor, e adro do
     // palacio onde ha palacio.
-    let praca=if perfil.zigurate{(perfil.meia*0.17).max(29.0)}else{perfil.raio*0.32};
+    let praca=if perfil.zigurate{(perfil.meia*0.17).max(38.0)}else{perfil.raio*0.32};
     m.quad([-praca,base+0.16,-praca],[praca,base+0.16,-praca],
            [praca,base+0.16,praca],[-praca,base+0.16,praca],Mat::Pedra);
     if perfil.monumental {
         let pa=perfil.meia*0.58;
-        m.quad([-pa-14.0,base+0.16,-pa-14.0],[-pa+14.0,base+0.16,-pa-14.0],
-               [-pa+14.0,base+0.16,-pa+14.0],[-pa-14.0,base+0.16,-pa+14.0],Mat::Pedra);
+        m.quad([-pa-18.0,base+0.16,-pa-18.0],[-pa+18.0,base+0.16,-pa-18.0],
+               [-pa+18.0,base+0.16,-pa+18.0],[-pa-18.0,base+0.16,-pa+18.0],Mat::Pedra);
     }
     let mut hashes=hashes_iniciais.clone();
     let mut id=0u64;
@@ -1643,23 +1649,23 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto,
                   id:&mut u64,rejeitados:&mut usize,cx:f32,cz:f32,rot:u8| {
         *id+=1;
         let dist_centro=(cx*cx+cz*cz).sqrt();
-        let exclusao=if perfil.zigurate{praca+6.0}else{perfil.raio*0.34};
-        if dist_centro<exclusao { return; }
+        let exclusao=if perfil.zigurate{praca+8.0}else{perfil.raio*0.34};
+        if dist_centro<exclusao || (perfil.zigurate && cx.abs().max(cz.abs())<praca+9.0) { return; }
         if perfil.monumental
-            && ((cx+perfil.meia*0.58).powi(2)+(cz+perfil.meia*0.58).powi(2)).sqrt()<21.0 { return; }
+            && ((cx+perfil.meia*0.58).powi(2)+(cz+perfil.meia*0.58).powi(2)).sqrt()<27.0 { return; }
         if perfil.muralha {
-            if cx.abs()>perfil.meia-14.0 || cz.abs()>perfil.meia-12.0 { return; }
-        } else if dist_centro>perfil.raio-14.0 { return; }
+            if cx.abs()>perfil.meia-18.0 || cz.abs()>perfil.meia-15.0 { return; }
+        } else if dist_centro>perfil.raio-18.0 { return; }
         if perfil.monumental
-            && { let t=perfil.meia-16.0; [(-t,-t),(t,-t),(-t,t),(t,t),(0.0,-t),(0.0,t)] }
-            .iter().any(|(tx,tz)| (cx-tx).powi(2)+(cz-tz).powi(2) < 13.0f32.powi(2)) { return; }
+            && { let t=perfil.meia-20.0; [(-t,-t),(t,-t),(-t,t),(t,t),(0.0,-t),(0.0,t)] }
+            .iter().any(|(tx,tz)| (cx-tx).powi(2)+(cz-tz).powi(2) < 17.0f32.powi(2)) { return; }
         // Densidade do perfil: assentamento menor e mais ralo, casa
         // continua tamanho real e o vazio vira quintal e praca.
         if perfil.densidade<1.0
             && (splitmix(semente^(*id).wrapping_mul(0x517cc1b727220a95))%1000)
                 as f32>=perfil.densidade*1000.0 { return; }
         // Corredor das pontes livre de lote.
-        if perfil.canal && cz>canal_z-20.0
+        if perfil.canal && cz>canal_z-25.0
             && pontes.iter().any(|bx| (cx-bx).abs()<9.0) { return; }
         // Lote no terreno real do Enki: agua, rio, mascara fora ou declive
         // forte nao nasce, mesmo com a plataforma por cima. Contado a parte
@@ -1700,9 +1706,9 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto,
     };
     for gz in -perfil.grade()..perfil.grade() { for gx in -perfil.grade()..perfil.grade() {
         for sub in 0..4 {
-            let cx=gx as f32*24.0+12.0+if sub%2==0{-6.0}else{6.0};
-            let cz=gz as f32*24.0+12.0+if sub<2{-6.0}else{6.0};
-            if perfil.canal && (cz-canal_z).abs()<13.0 { continue; }
+            let cx=gx as f32*PASSO_QUADRA+15.0+if sub%2==0{-7.5}else{7.5};
+            let cz=gz as f32*PASSO_QUADRA+15.0+if sub<2{-7.5}else{7.5};
+            if perfil.canal && (cz-canal_z).abs()<16.0 { continue; }
             // Frente para a avenida mais proxima, alternando eixo por quadra.
             let rot=if cz>perfil.meia-20.0 {2} else if (gx+gz+sub)%2==0 {
                 if sub<2{2}else{0}
@@ -1719,7 +1725,7 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto,
         let pa=perfil.meia*0.58;
         let (w,d,h,desloc)=palacio(&mut m,trr(-pa,-pa,fundacao(-pa,-pa),2),&mut r,lod);
         objs.push(Objeto{tipo:"palacio",x:-pa,z:-pa-desloc,w,d,hash:h,porta:(-pa,-pa-d/2.0-1.6)});
-        let t=perfil.meia-16.0;
+        let t=perfil.meia-20.0;
         for (x,z,rot) in [(-t,-t,0u8),(t,-t,3),(-t,t,1),(t,t,2),
                           (0.0,-t,0),(0.0,t,2)] {
             let (w,d,h,_)=torre(&mut m,trr(x,z,fundacao(x,z),rot),&mut r,lod);
@@ -1734,9 +1740,9 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto,
     }
     if perfil.canal {
         for bx in pontes {
-            arco_ponte(&mut m,trr(bx,canal_z,base,1),25.0,7.0,1.7,Mat::Tijolo,lod);
-            objs.push(Objeto{tipo:"ponte",x:bx,z:canal_z,w:7.0,d:25.0,
-                hash:splitmix(semente^100^(bx as i64) as u64),porta:(bx,canal_z-14.5)});
+            arco_ponte(&mut m,trr(bx,canal_z,base,1),31.0,8.8,2.1,Mat::Tijolo,lod);
+            objs.push(Objeto{tipo:"ponte",x:bx,z:canal_z,w:8.8,d:31.0,
+                hash:splitmix(semente^100^(bx as i64) as u64),porta:(bx,canal_z-18.0)});
         }
     }
     // Recorte circular do assentamento menor que a capital: chao e rua
@@ -1772,9 +1778,9 @@ fn casa(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8,hashes:&mut BTreeSet<u64>,estilo:&Es
         // 3,4 m por andar. Um andar tem 3,8 a 4,6 m de parede, dois
         // andares tem 7,4 a 8,6 m, nunca casa de dois andares com
         // tamanho teorico de um.
-        let w=q.faixa(7.2,10.2); let d=q.faixa(7.2,9.2);
+        let w=q.faixa(9.0,12.4); let d=q.faixa(8.6,11.2);
         let andares=if q.f()<0.45{2}else{1};
-        let h=if andares==2{q.faixa(7.4,8.6)}else{q.faixa(3.8,4.6)};
+        let h=if andares==2{q.faixa(8.0,9.4)}else{q.faixa(4.2,5.2)};
         // Mesopotamico mantem o sorteio historico; os outros estilos pesam
         // o telhado de verdade, deserto plano, costeiro quatro aguas.
         let telhado=if estilo.nome=="mesopotamico" { q.inteiro(0,2) } else {
@@ -1808,7 +1814,7 @@ fn casa(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8,hashes:&mut BTreeSet<u64>,estilo:&Es
         // Porta e janelas na frente, seguindo a inclinacao da parede.
         let porta_x=q.faixa(-w/4.0,w/4.0);
         let z_parede=|y:f32| d/2.0-0.28*(y/h)+0.03;
-        arco_vao(m,tr,porta_x,z_parede(0.0),z_parede(2.6),1.35,2.6,Mat::Madeira);
+        arco_vao(m,tr,porta_x,z_parede(0.0),z_parede(2.4),1.25,2.4,Mat::Madeira);
         for i in 0..janelas {
             let mut x=-w/2.0+(i as f32+0.5)*w/janelas as f32;
             if (x-porta_x).abs()<1.15 { x+=if x<porta_x{-1.3}else{1.3}; }
@@ -1846,11 +1852,11 @@ fn casa(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8,hashes:&mut BTreeSet<u64>,estilo:&Es
                    tr.p(-w*0.38,ph+0.26,pz+0.3),tr.p(w*0.38,ph+0.26,pz+0.3),Mat::Tecido);
         }
         let frente=if portico{d/2.0+1.3}else{d/2.0+0.35};
-        return (largura_total.max(10.8), frente+d/2.0+0.35, hash, (frente-d/2.0-0.35)/2.0);
+        return (largura_total.max(13.2), frente+d/2.0+0.35, hash, (frente-d/2.0-0.35)/2.0);
     }
 }
 fn mercado(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8)->(f32,f32,u64,f32) {
-    let w=r.faixa(9.4,10.3); let d=r.faixa(7.8,8.4); let h=r.faixa(4.4,5.8);
+    let w=r.faixa(13.6,14.6); let d=r.faixa(10.4,11.2); let h=r.faixa(6.0,7.4);
     frustum(m,tr,w,d,0.0,h*0.55,0.2,Mat::Parede2);
     // Cornija onde a abobada assenta, sem borda flutuando fora da parede.
     frustum(m,tr,w+0.35,d+0.35,h*0.55-0.3,h*0.55,0.05,Mat::Pedra);
@@ -1871,10 +1877,10 @@ fn mercado(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8)->(f32,f32,u64,f32) {
         for px in [-0.8,0.8] { cilindro(m,tr,bx+px,pz+0.72,0.06,0.06,0.9,2.1,6,Mat::Madeira,false); }
         prisma_telhado(m,tr.mover(bx,0.0,pz+0.72),2.3,1.4,2.1,0.45,Mat::Tecido);
     }
-    (10.8,d+2.0,splitmix((w*1000.0) as u64 ^ (d*100.0) as u64),0.7)
+    (14.0,d+1.6,splitmix((w*1000.0) as u64 ^ (d*100.0) as u64),0.6)
 }
 fn ruina(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8)->(f32,f32,u64,f32) {
-    let w=r.faixa(7.4,10.2); let d=r.faixa(7.4,10.2);
+    let w=r.faixa(9.2,12.6); let d=r.faixa(9.2,12.6);
     // Podio baixo, parede de fundo quebrada em trechos e colunas na frente.
     frustum(m,tr,w,d,0.0,0.55,0.35,Mat::Pedra);
     for i in 0..3 { let x=-w/3.0+i as f32*w/3.0;
@@ -1886,11 +1892,11 @@ fn ruina(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8)->(f32,f32,u64,f32) {
     cilindro_deitado(m,tr.mover(0.6,0.9,-0.6),3.0,0.32,Mat::Pedra);
     for _i in 0..4 { let x=r.faixa(-w/2.0+1.0,w/2.0-1.0); let z=r.faixa(-d/2.0+1.6,d/2.0-1.8);
         cone(m,tr,x,z,r.faixa(0.5,0.95),0.55,r.faixa(1.0,1.6),7,Mat::Pedra); }
-    (10.8,10.8,splitmix((w*777.0) as u64 ^ (d*131.0) as u64),0.0)
+    (13.2,13.2,splitmix((w*777.0) as u64 ^ (d*131.0) as u64),0.0)
 }
 fn zigurate(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8)->(f32,f32,u64,f32) {
-    let base=r.faixa(34.0,37.0); let andares=r.inteiro(4,6);
-    let altura_andar=r.faixa(3.9,4.7); let mut largura=base; let mut y=0.0;
+    let base=r.faixa(44.0,50.0); let andares=r.inteiro(4,6);
+    let altura_andar=r.faixa(4.8,5.6); let mut largura=base; let mut y=0.0;
     let mut topo_largura=base;
     for i in 0..andares {
         let recuo=if i==0{1.1}else{1.7};
@@ -1903,7 +1909,7 @@ fn zigurate(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8)->(f32,f32,u64,f32) {
         topo_largura=topo;
         y+=altura_andar; largura*=r.faixa(0.76,0.82);
     }
-    for dir in 0..4 { escada(m,tr,dir,base/2.0+6.5,y,topo_largura/2.0-0.3,4.6,Mat::Tijolo); }
+    for dir in 0..4 { escada(m,tr,dir,base/2.0+8.0,y,topo_largura/2.0-0.3,5.6,Mat::Tijolo); }
     let sw=(topo_largura*0.52).max(5.0);
     frustum(m,tr,sw,sw,y,y+4.2,0.35,Mat::Azul);
     faixa(m,tr,sw-0.2,sw-0.2,y+3.55,y+3.95,Mat::Ouro);
@@ -1913,10 +1919,10 @@ fn zigurate(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8)->(f32,f32,u64,f32) {
         let t=tr.girar(dir).mover(0.0,y,0.0);
         arco_vao(m,t,0.0,sw/2.0+0.03,sw/2.0-0.22,1.7,3.0,Mat::Ouro);
     }
-    (base+12.0,base+12.0,splitmix((base*100.0) as u64 ^ andares as u64),0.0)
+    (base+15.0,base+15.0,splitmix((base*100.0) as u64 ^ andares as u64),0.0)
 }
 fn palacio(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8)->(f32,f32,u64,f32) {
-    let w=r.faixa(19.0,22.0); let d=r.faixa(16.0,19.0); let h=r.faixa(8.4,11.0);
+    let w=r.faixa(25.0,29.0); let d=r.faixa(21.0,25.0); let h=r.faixa(10.4,13.2);
     frustum(m,tr,w,d,0.0,h,0.55,Mat::Parede);
     let yf=h*0.66; let recuo=0.55*(yf/h);
     faixa(m,tr,w-2.0*recuo+0.34,d-2.0*recuo+0.34,yf,yf+0.55,Mat::Azul);
@@ -1934,7 +1940,7 @@ fn palacio(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8)->(f32,f32,u64,f32) {
     (w+2.0,d+1.85,splitmix((w*100.0) as u64 ^ (d*37.0) as u64),0.52)
 }
 fn torre(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8)->(f32,f32,u64,f32) {
-    let h=r.faixa(14.0,21.0); let raio=r.faixa(2.8,3.7);
+    let h=r.faixa(18.0,26.0); let raio=r.faixa(3.6,4.8);
     let seg=if lod==0{14}else{9};
     cilindro(m,tr,0.0,0.0,raio,raio*0.78,0.0,h,seg,Mat::Tijolo,false);
     // Anel encostado no raio real da torre naquela altura.
@@ -1956,17 +1962,17 @@ fn muralha(m:&mut Mesh,fundacao:&dyn Fn(f32,f32)->f32,lod:u8,base:f32,perfil:&Pe
         // Trechos de 24 m entre o portao (meio vao 5.5) e o canto (104).
         let mut inicio=5.5f32;
         while inicio<meia-0.1 {
-            let fim=(inicio+24.0).min(meia);
+            let fim=(inicio+PASSO_QUADRA).min(meia);
             let centro=(inicio+fim)/2.0; let comprimento=fim-inicio+0.04;
             for sinal in [-1.0f32,1.0] {
                 let c=sinal*centro;
                 // Leste e oeste tem passagem de agua do canal com grade.
-                if lado>=2 && c>canal_z-12.0 && c<canal_z+12.0 { continue; }
+                if lado>=2 && c>canal_z-15.0 && c<canal_z+15.0 { continue; }
                 let (x,z,w,d)=match lado{0=>(c,-meia,comprimento,3.0),1=>(c,meia,comprimento,3.0),
                     2=>(-meia,c,3.0,comprimento),_=>(meia,c,3.0,comprimento)};
                 let t=tr(x,z,fundacao(x,z));
-                frustum(m,t,w,d,0.0,8.6,0.65,Mat::Tijolo);
-                ameias(m,t,w-1.3,d-1.3,8.6,Mat::Parede2,lod,0.0);
+                frustum(m,t,w,d,0.0,10.8,0.8,Mat::Tijolo);
+                ameias(m,t,w-1.6,d-1.6,10.8,Mat::Parede2,lod,0.0);
             }
             inicio=fim;
         }
@@ -2031,7 +2037,7 @@ fn muralha(m:&mut Mesh,fundacao:&dyn Fn(f32,f32)->f32,lod:u8,base:f32,perfil:&Pe
 fn conectividade(objs:&[Objeto],perfil:&Perfil)->(usize,usize) {
     let canal=perfil.canal; let canal_z=perfil.canal_z();
     let pontes=perfil.pontes(); let grade=perfil.grade();
-    // Grafo de ruas de verdade: avenidas a cada 24 m, canal sem avenida,
+    // Grafo de ruas de verdade: avenidas a cada 30 m, canal sem avenida,
     // travessia so pelas tres pontes, passeio do cais ligando as margens.
     let mut nos:Vec<(f32,f32)>=Vec::new();
     let mut indice=BTreeMap::new();
@@ -2044,9 +2050,9 @@ fn conectividade(objs:&[Objeto],perfil:&Perfil)->(usize,usize) {
         while adj.len()<=a.max(b) { adj.push(Vec::new()); }
         adj[a].push(b); adj[b].push(a);
     };
-    for k in -grade..=grade { let c=k as f32*24.0;
+    for k in -grade..=grade { let c=k as f32*PASSO_QUADRA;
         let mut anterior:Option<usize>=None;
-        for j in -grade..=grade { let z=j as f32*24.0;
+        for j in -grade..=grade { let z=j as f32*PASSO_QUADRA;
             if (z-canal_z).abs()<1.0 { continue; }
             let i=no(&mut nos,&mut indice,c,z);
             if let Some(a)=anterior {
@@ -2060,29 +2066,29 @@ fn conectividade(objs:&[Objeto],perfil:&Perfil)->(usize,usize) {
             anterior=Some(i);
         }
         // Passeios do cais entram no grafo nas avenidas.
-        for z in [canal_z-10.5,canal_z+12.0] {
+        for z in [canal_z-13.1,canal_z+15.0] {
             let i=no(&mut nos,&mut indice,c,z);
-            let alvo=no(&mut nos,&mut indice,c,if z<canal_z{canal_z-24.0}else{canal_z+24.0});
+            let alvo=no(&mut nos,&mut indice,c,if z<canal_z{canal_z-PASSO_QUADRA}else{canal_z+PASSO_QUADRA});
             liga(&mut adj,i,alvo);
             if pontes.contains(&c) {
                 let outro=no(&mut nos,&mut indice,c,
-                    if z<canal_z{canal_z+12.0}else{canal_z-10.5});
+                    if z<canal_z{canal_z+15.0}else{canal_z-13.1});
                 liga(&mut adj,i,outro);
             }
         }
     }
-    for j in -grade..=grade { let z=j as f32*24.0;
+    for j in -grade..=grade { let z=j as f32*PASSO_QUADRA;
         if (z-canal_z).abs()<1.0 { continue; }
         let mut anterior:Option<usize>=None;
-        for k in -grade..=grade { let c=k as f32*24.0;
+        for k in -grade..=grade { let c=k as f32*PASSO_QUADRA;
             let i=no(&mut nos,&mut indice,c,z);
             if let Some(a)=anterior { liga(&mut adj,a,i); }
             anterior=Some(i);
         }
     }
-    for z in [canal_z-10.5,canal_z+12.0] {
+    for z in [canal_z-13.1,canal_z+15.0] {
         let mut anterior:Option<usize>=None;
-        for k in -grade..=grade { let c=k as f32*24.0;
+        for k in -grade..=grade { let c=k as f32*PASSO_QUADRA;
             let i=no(&mut nos,&mut indice,c,z);
             if let Some(a)=anterior { liga(&mut adj,a,i); }
             anterior=Some(i);
@@ -2097,7 +2103,7 @@ fn conectividade(objs:&[Objeto],perfil:&Perfil)->(usize,usize) {
             if d<dist {dist=d;melhor=i;} }
         liga(&mut adj,base+k,melhor);
     }
-    let inicio=indice[&(0,(-grade as f32*48.0) as i32)];
+    let inicio=indice[&(0,(-grade as f32*PASSO_QUADRA*2.0) as i32)];
     let mut visto=vec![false;nos.len()]; let mut fila=VecDeque::from([inicio]); visto[inicio]=true;
     while let Some(i)=fila.pop_front() { for j in &adj[i] { if !visto[*j]{visto[*j]=true;fila.push_back(*j);} } }
     (objs.iter().enumerate().filter(|(k,_)|visto[base+k]).count(),objs.len())
@@ -2619,7 +2625,7 @@ fn executar() -> Result<(), String> {
         "\"custo_raster_medio_fortran\":{:.6},\"instancias\":{{{}}},",
         "\"estilo\":\"{}\",\"nucleos_aplicados\":{},\"nucleos_total\":{},",
         "\"lotes_rejeitados_terreno\":{},\"quantidade_assentamentos\":{},",
-        "\"escala_humana\":{{\"olho_m\":1.75,\"porta_m\":2.6,\"pe_direito_m\":3.4,\"casa_dois_andares_m\":[7.4,8.6]}},",
+        "\"escala_humana\":{{\"olho_m\":1.75,\"porta_m\":2.4,\"pe_direito_m\":3.6,\"casa_dois_andares_m\":[8.0,9.4],\"quadra_m\":30.0,\"rua_m\":7.0,\"fator_proporcional\":1.25}},",
         "\"assentamentos\":[{}]{},\"tempo_ms\":{}\n}}\n"),
         op.semente, versao, hash_dados, hash_mesh(&mesh),
         deterministico,
