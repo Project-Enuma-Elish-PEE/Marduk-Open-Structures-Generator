@@ -115,7 +115,7 @@ objeto. BFS a partir da praca tem que alcancar a porta de todos os
 objetos. O manifesto publica conectados e total; na semente 7, 198 de
 198, e o mesmo nas sementes 1 a 10 e 42.
 
-O canal corta a cidade em z igual a 72 m e so atravessa onde tem ponte,
+O canal segue curva de nivel com avenida de margem, porto, cais e comporta nas pontas, declive suave para fora e lote fora da varzea. So atravessa onde tem ponte,
 em x igual a -48, 0 e 48 m. Avenida sem ponte termina no cais. O grafo
 segue a rua de verdade, nao uma grade idealizada por cima dela.
 

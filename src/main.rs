@@ -486,6 +486,12 @@ impl Perfil {
         }
     }
     fn canal_z(&self) -> f32 { (self.meia * 0.69 / PASSO_QUADRA).round() * PASSO_QUADRA }
+    // Canal segue curva de nivel: margem curva, nao reta de piscina.
+    fn canal_curva(&self, x: f32, semente: u64) -> f32 {
+        let fase = (splitmix(semente ^ 0x63616e616c) % 628) as f32 / 100.0;
+        self.canal_z() + (x * 0.011 + fase).sin() * 17.0
+            + (x * 0.0043 + fase * 0.7).sin() * 9.0
+    }
     fn pontes(&self) -> [f32; 3] {
         let p = (self.meia / 2.0 / PASSO_QUADRA).round() * PASSO_QUADRA;
         [-p, 0.0, p]
@@ -1363,7 +1369,7 @@ fn corregos_do_plano(info: &MundoInfo, amostra: &Amostra, plano: &Plano,
 // rotacao da semente. Capital fica redonda e sem rotacao, como sempre.
 fn forma_assentamento(plano: &Plano, semente: u64, indice: usize)
     -> (f32, f32, f32, f32) {
-    if plano.tipo == "capital" {
+    if plano.tipo == "capital" && !matches!(plano.terreno, "costa" | "rio" | "vale") {
         return (1.0, 1.0, 0.0, 1.0);
     }
     let mut rng = Rng(splitmix(semente
@@ -1561,18 +1567,37 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto,
     // capital e cidade tem canal; assentamento menor nao.
     let canal_passos=if perfil.canal{((perfil.meia+24.0)*2.0/8.0) as i32}else{0};
     for i in 0..canal_passos { let x=-(perfil.meia+24.0)+i as f32*8.0;
-        m.quad([x,base-0.68,canal_z-8.8],[x+8.0,base-0.68,canal_z-8.8],
-               [x+8.0,base-0.68,canal_z+8.8],[x,base-0.68,canal_z+8.8],Mat::Pedra);
-        m.quad([x,base-0.42,canal_z-8.0],[x+8.0,base-0.42,canal_z-8.0],
-               [x+8.0,base-0.42,canal_z+8.0],[x,base-0.42,canal_z+8.0],Mat::Agua);
+        let (z0,z1)=(perfil.canal_curva(x,semente),perfil.canal_curva(x+8.0,semente));
+        // Declive suave para as pontas, comporta segura a cota da cidade.
+        let queda=|xx:f32| base-0.42-(xx.abs()/perfil.meia.max(1.0))*0.35;
+        m.quad([x,queda(x)-0.26,z0-8.8],[x+8.0,queda(x+8.0)-0.26,z1-8.8],
+               [x+8.0,queda(x+8.0)-0.26,z1+8.8],[x,queda(x)-0.26,z0+8.8],Mat::Pedra);
+        m.quad([x,queda(x),z0-8.0],[x+8.0,queda(x+8.0),z1-8.0],
+               [x+8.0,queda(x+8.0),z1+8.0],[x,queda(x),z0+8.0],Mat::Agua);
         for lado in [-8.8f32,8.8] {
-            let z=canal_z+lado;
-            frustum(&mut m,tr(x+4.0,z,base-0.7),8.05,1.4,0.0,0.82,0.12,Mat::Pedra);
+            frustum(&mut m,tr(x+4.0,(z0+z1)/2.0+lado,base-0.7),8.05,1.4,0.0,0.82,0.12,Mat::Pedra);
         }
-        m.quad([x,base+0.10,canal_z-10.3],[x+8.0,base+0.10,canal_z-10.3],
-               [x+8.0,base+0.10,canal_z-8.3],[x,base+0.10,canal_z-8.3],Mat::Pedra);
-        m.quad([x,base+0.10,canal_z+8.3],[x+8.0,base+0.10,canal_z+8.3],
-               [x+8.0,base+0.10,canal_z+10.3],[x,base+0.10,canal_z+10.3],Mat::Pedra);
+        m.quad([x,base+0.10,z0-10.3],[x+8.0,base+0.10,z1-10.3],
+               [x+8.0,base+0.10,z1-8.3],[x,base+0.10,z0-8.3],Mat::Pedra);
+        m.quad([x,base+0.10,z0+8.3],[x+8.0,base+0.10,z1+8.3],
+               [x+8.0,base+0.10,z1+10.3],[x,base+0.10,z0+10.3],Mat::Pedra);
+    }
+    if perfil.canal {
+        // Porto e cais na margem curva, comporta nas duas pontas.
+        for px in [-perfil.meia*0.62,-perfil.meia*0.2,perfil.meia*0.24,perfil.meia*0.66] {
+            let pz=perfil.canal_curva(px,semente);
+            frustum(&mut m,tr(px,pz-13.5,base),22.0,5.0,0.0,0.55,0.2,Mat::Pedra);
+            for dx in [-8.0,0.0,8.0] {
+                cilindro(&mut m,tr(px,pz,base),dx,-10.8,0.22,0.22,0.0,1.7,7,Mat::Madeira,false);
+                frustum(&mut m,tr(px+dx,pz-14.5,base+0.55),2.2,2.2,0.0,1.25,0.12,Mat::Madeira);
+            }
+        }
+        for px in [-perfil.meia-18.0,perfil.meia+18.0] {
+            let pz=perfil.canal_curva(px,semente);
+            for dz in [-8.6,8.6] { frustum(&mut m,tr(px,pz+dz,base-0.5),3.0,3.0,0.0,5.2,0.25,Mat::Pedra); }
+            frustum(&mut m,tr(px,pz,base+4.2),2.4,20.0,0.0,0.8,0.1,Mat::Madeira);
+            frustum(&mut m,tr(px,pz,base-0.3),0.7,16.4,0.0,2.0,0.05,Mat::Madeira);
+        }
     }
     // Corrego ate a fonte do Enki: leito de pedra, agua por cima e
     // margem de areia seguindo o terreno real, descendo do canal ate
@@ -1617,20 +1642,27 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto,
         let sul=if c==0.0{-ext}else{-limite};
         let norte=if c==0.0{ext}else{limite};
         if perfil.canal {
-            faixa_rua_y(&mut m,c,sul,c,if ponte{canal_z-15.6}else{canal_z-8.8},LARGURA_RUA,Mat::Rua,0.14,ctx);
-            faixa_rua_y(&mut m,c,if ponte{canal_z+15.6}else{canal_z+8.8},c,norte,LARGURA_RUA,Mat::Rua,0.14,ctx);
+            let czc=perfil.canal_curva(c,semente);
+            faixa_rua_y(&mut m,c,sul,c,if ponte{czc-15.6}else{czc-8.8},LARGURA_RUA,Mat::Rua,0.14,ctx);
+            faixa_rua_y(&mut m,c,if ponte{czc+15.6}else{czc+8.8},c,norte,LARGURA_RUA,Mat::Rua,0.14,ctx);
         } else {
             faixa_rua_y(&mut m,c,sul,c,norte,LARGURA_RUA,Mat::Rua,0.14,ctx);
         }
-        if (c-canal_z).abs()>1.0 || !perfil.canal {
+        if !perfil.canal || (c-canal_z).abs()>30.0 {
             let oeste=if c==0.0{-ext}else{-limite};
             let leste=if c==0.0{ext}else{limite};
             faixa_rua_y(&mut m,oeste,c,leste,c,LARGURA_RUA,Mat::Rua,0.11,ctx);
         }
     }
     if perfil.canal {
-        faixa_rua_y(&mut m,-perfil.meia,canal_z-13.1,perfil.meia,canal_z-13.1,6.0,Mat::Pedra,0.18,ctx);
-        faixa_rua_y(&mut m,-perfil.meia,canal_z+15.0,perfil.meia,canal_z+15.0,6.0,Mat::Pedra,0.18,ctx);
+        // Avenida da margem acompanha a curva do canal.
+        let mut x=-perfil.meia;
+        while x<perfil.meia {
+            let x1=(x+16.0).min(perfil.meia);
+            faixa_rua_y(&mut m,x,perfil.canal_curva(x,semente)-13.1,x1,perfil.canal_curva(x1,semente)-13.1,6.0,Mat::Pedra,0.18,ctx);
+            faixa_rua_y(&mut m,x,perfil.canal_curva(x,semente)+15.0,x1,perfil.canal_curva(x1,semente)+15.0,6.0,Mat::Pedra,0.18,ctx);
+            x=x1;
+        }
     }
     // Praca do zigurate, ou pracinha do assentamento menor, e adro do
     // palacio onde ha palacio.
@@ -1665,7 +1697,7 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto,
             && (splitmix(semente^(*id).wrapping_mul(0x517cc1b727220a95))%1000)
                 as f32>=perfil.densidade*1000.0 { return; }
         // Corredor das pontes livre de lote.
-        if perfil.canal && cz>canal_z-25.0
+        if perfil.canal && cz>perfil.canal_curva(cx,semente)-25.0
             && pontes.iter().any(|bx| (cx-bx).abs()<9.0) { return; }
         // Lote no terreno real do Enki: agua, rio, mascara fora ou declive
         // forte nao nasce, mesmo com a plataforma por cima. Contado a parte
@@ -1676,9 +1708,13 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto,
             let declive_x=(s.altura_real(wx+6.0,wz)-s.altura_real(wx-6.0,wz))/12.0;
             let declive_z=(s.altura_real(wx,wz+6.0)-s.altura_real(wx,wz-6.0))/12.0;
             let declive=(declive_x*declive_x+declive_z*declive_z).sqrt();
+            let varzea=[(0.0,0.0),(-7.0,-7.0),(7.0,-7.0),(-7.0,7.0),(7.0,7.0)]
+                .iter().any(|(dx,dz)| {
+                    let hh=s.altura_real(wx+dx,wz+dz);
+                    s.agua_real(wx+dx,wz+dz)>hh-1.15 || s.rio_real(wx+dx,wz+dz)>0.12
+                });
             if s.mascara_real(wx,wz)==0 || h<=s.mundo.mar_m+0.4
-                || s.agua_real(wx,wz)>h+0.05 || s.rio_real(wx,wz)>0.30
-                || declive>0.55 {
+                || varzea || declive>0.55 {
                 *rejeitados+=1;
                 return;
             }
@@ -1708,7 +1744,7 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto,
         for sub in 0..4 {
             let cx=gx as f32*PASSO_QUADRA+15.0+if sub%2==0{-7.5}else{7.5};
             let cz=gz as f32*PASSO_QUADRA+15.0+if sub<2{-7.5}else{7.5};
-            if perfil.canal && (cz-canal_z).abs()<16.0 { continue; }
+            if perfil.canal && (cz-perfil.canal_curva(cx,semente)).abs()<19.0 { continue; }
             // Frente para a avenida mais proxima, alternando eixo por quadra.
             let rot=if cz>perfil.meia-20.0 {2} else if (gx+gz+sub)%2==0 {
                 if sub<2{2}else{0}
@@ -1735,14 +1771,15 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto,
         }
     }
     if perfil.muralha {
-        muralha(&mut m,&fundacao,lod,base,&perfil);
+        muralha(&mut m,&fundacao,lod,base,&perfil,semente);
         objs.push(Objeto{tipo:"muro",x:0.0,z:-perfil.meia,w:perfil.meia*2.0,d:3.0,hash:splitmix(semente^99),porta:(0.0,-perfil.meia+4.0)});
     }
     if perfil.canal {
         for bx in pontes {
-            arco_ponte(&mut m,trr(bx,canal_z,base,1),31.0,8.8,2.1,Mat::Tijolo,lod);
-            objs.push(Objeto{tipo:"ponte",x:bx,z:canal_z,w:8.8,d:31.0,
-                hash:splitmix(semente^100^(bx as i64) as u64),porta:(bx,canal_z-18.0)});
+            let bz=perfil.canal_curva(bx,semente);
+            arco_ponte(&mut m,trr(bx,bz,base,1),31.0,8.8,2.1,Mat::Tijolo,lod);
+            objs.push(Objeto{tipo:"ponte",x:bx,z:bz,w:8.8,d:31.0,
+                hash:splitmix(semente^100^(bx as i64) as u64),porta:(bx,bz-18.0)});
         }
     }
     // Recorte circular do assentamento menor que a capital: chao e rua
@@ -1955,8 +1992,8 @@ fn torre(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8)->(f32,f32,u64,f32) {
     arco_vao(m,tr,0.0,raio+0.02,raio-0.12,1.25,2.5,Mat::Madeira);
     (raio*2.6,raio*2.6,splitmix((h*100.0) as u64 ^ (raio*100.0) as u64),0.0)
 }
-fn muralha(m:&mut Mesh,fundacao:&dyn Fn(f32,f32)->f32,lod:u8,base:f32,perfil:&Perfil) {
-    let meia=perfil.meia; let canal_z=perfil.canal_z();
+fn muralha(m:&mut Mesh,fundacao:&dyn Fn(f32,f32)->f32,lod:u8,base:f32,perfil:&Perfil,semente:u64) {
+    let meia=perfil.meia;
     // Quatro lados continuos ate o portao, sem ilha nem vao sobrando.
     for lado in 0..4 {
         // Trechos de 24 m entre o portao (meio vao 5.5) e o canto (104).
@@ -1967,7 +2004,8 @@ fn muralha(m:&mut Mesh,fundacao:&dyn Fn(f32,f32)->f32,lod:u8,base:f32,perfil:&Pe
             for sinal in [-1.0f32,1.0] {
                 let c=sinal*centro;
                 // Leste e oeste tem passagem de agua do canal com grade.
-                if lado>=2 && c>canal_z-15.0 && c<canal_z+15.0 { continue; }
+                let cz=perfil.canal_curva(if lado==2{-meia}else{meia},semente);
+                if lado>=2 && c>cz-15.0 && c<cz+15.0 { continue; }
                 let (x,z,w,d)=match lado{0=>(c,-meia,comprimento,3.0),1=>(c,meia,comprimento,3.0),
                     2=>(-meia,c,3.0,comprimento),_=>(meia,c,3.0,comprimento)};
                 let t=tr(x,z,fundacao(x,z));
@@ -1979,6 +2017,7 @@ fn muralha(m:&mut Mesh,fundacao:&dyn Fn(f32,f32)->f32,lod:u8,base:f32,perfil:&Pe
         if lado>=2 {
             // Passagem do canal: pilares nas margens, verga por cima e grade.
             let x=if lado==2{-meia}else{meia};
+            let canal_z=perfil.canal_curva(x,semente);
             for dz in [-9.5f32,9.5] {
                 frustum(m,tr(x,canal_z+dz,fundacao(x,canal_z+dz)),3.4,3.0,0.0,7.3,0.5,Mat::Tijolo);
             }

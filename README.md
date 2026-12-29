@@ -2,7 +2,7 @@
 
 Gerador procedural de estruturas do Project Enuma Elish: capital murada
 com zigurate, palacio, mercado abobadado, casas entropicas, torres,
-portoes, pontes em arco sobre canal e ruinas, gerada de forma
+portoes, pontes em arco sobre canal curvo com porto, cais, comporta e ruinas, gerada de forma
 deterministica a partir de uma semente e de uma tabela de pesos
 inteiros. Com um `enki.bin` selecionado, nao nasce uma cidade so:
 assentamentos de todo tamanho se espalham pelos sitios viaveis do mundo
