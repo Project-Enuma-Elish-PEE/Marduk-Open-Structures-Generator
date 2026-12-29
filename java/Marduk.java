@@ -185,7 +185,7 @@ public class Marduk {
     final JTextField campoCentroX = new JTextField();
     final JTextField campoCentroZ = new JTextField();
     final JTextField campoEet = new JTextField(detectarEet());
-    final JTextField campoComandoEet = new JTextField("./run.sh {mundo} {cidade}");
+    final JTextField campoComandoEet = new JTextField("./run.sh {mundo} --marduk {cidade}");
     final JTextArea log = new JTextArea();
     final JLabel status = new JLabel("Escolha um enki.bin ou gere a cidade local.");
     final PainelImagem painelMapa = new PainelImagem(

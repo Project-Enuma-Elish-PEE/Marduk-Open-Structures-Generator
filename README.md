@@ -135,7 +135,9 @@ acompanhe o log. As abas mostram o mapa do mundo com o retangulo da
 cidade e o isometrico centrado pelo bbox. Salvar saida copia o pacote
 para a pasta escolhida. Abrir no EET roda o `run.sh` da pasta do EET,
 detectada em `../Enuma-Elish-Tests`, com o comando editavel
-`./run.sh {mundo} {cidade}` sem travar a interface.
+`./run.sh {mundo} --marduk {cidade}` sem travar a interface. O
+`--marduk` e obrigatorio na forma padrao: sem ele o EET nao sabe
+que o caminho da cidade nao e o binario dele.
 
 Na CLI, `--bin` assenta a cidade no mundo, `--centro x,z` forca o
 centro em metros do mundo, `--estilo` aceita mesopotamico, vila, deserto
@@ -168,7 +170,8 @@ versionamento:
   instancias, estilo, nucleos aplicados e total e lotes rejeitados pelo
   terreno. Com mundo, soma `coordenadas` igual a `mundo_enki`,
   `centro_mundo_x`, `centro_mundo_z`, `cota_base_m`, `mundo_arquivo`,
-  `mundo_chave`, `mundo_grade`, `mundo_m` e `mar_m`. Sem mundo,
+  `mundo_chave` como texto hexadecimal de 16 digitos, seguro em
+  JSON acima do i64, `mundo_grade`, `mundo_m` e `mar_m`. Sem mundo,
   `coordenadas` e `local`.
 - `validacao.csv`: peso, custo e observados por arquetipo.
 

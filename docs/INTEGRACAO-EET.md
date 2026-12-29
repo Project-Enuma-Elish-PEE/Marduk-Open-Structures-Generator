@@ -138,8 +138,11 @@ Um objeto JSON por geracao, formato `marduk-estruturas-v1`:
 - `coordenadas`: `local` sem mundo, `mundo_enki` com `--bin`. E o campo
   que decide o deslocamento no EET, zero em `mundo_enki`.
 - Com mundo: `centro_mundo_x`, `centro_mundo_z` e `cota_base_m` em
-  metros, `mundo_arquivo` com o nome do arquivo, `mundo_chave` em
-  hexadecimal, `mundo_grade`, `mundo_m` e `mar_m` do cabecalho.
+  metros, `mundo_arquivo` com o nome do arquivo, `mundo_chave` como
+  texto hexadecimal de 16 digitos, sem passar por numero JSON para
+  nao perder exatidao acima do i64, `mundo_grade`, `mundo_m` e
+  `mar_m` do cabecalho. O EET le esse texto hex e tambem numero
+  decimal de manifesto antigo.
 - `tempo_ms`: tempo da geracao completa, com os dois lods e a prova de
   determinismo.
 
