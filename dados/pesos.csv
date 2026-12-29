@@ -1,0 +1,10 @@
+versao,1
+arquetipo,peso_base,peso_centro,peso_margem,custo
+casa,620,70,110,10
+mercado,90,260,150,45
+palacio,18,300,30,400
+templo,22,320,40,500
+torre,55,90,120,80
+muro,40,40,140,25
+ponte,12,30,500,160
+ruina,35,8,60,5

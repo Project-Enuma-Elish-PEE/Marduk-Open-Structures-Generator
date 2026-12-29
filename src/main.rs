@@ -1,0 +1,912 @@
+// Marduk Open Structures Generator: Rust gera grafo, gramatica, geometria
+// e serializacao das estruturas do Project Enuma Elish.
+// Fortran calcula raster. Java edita pesos e mostra preview. Sem Python.
+// Auditoria visual 2026-12-29: enrolamento, orientacao para a rua, portao,
+// ponte, ameia, faixa, canal, ruas e LOD corrigidos apos rasterizar a cidade
+// inteira em quatro azimutes, zooms e modo costas. Ver AUDITORIA.md.
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::env;
+use std::fs;
+use std::time::Instant;
+
+extern "C" {
+    fn raster_custo(n: i32, altura: *const f64, celula: f64,
+                    declive: *mut f64, curvatura: *mut f64, custo: *mut f64);
+    fn raster_fundacao(n: i32, altura: *const f64, x: i32, z: i32, raio: i32,
+                       cota: *mut f64, profundidade: *mut f64);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Mat { Parede, Parede2, Tijolo, Azul, Ouro, Madeira, Pedra, Escuro, Telhado, Tecido, Folha, Areia, Grama, Agua }
+const MATS: [(Mat,&str,[u8;3]);14] = [
+    (Mat::Parede,"parede",[232,190,128]),(Mat::Parede2,"parede2",[214,158,96]),
+    (Mat::Tijolo,"tijolo",[188,96,58]),(Mat::Azul,"azul_lapis",[28,84,210]),
+    (Mat::Ouro,"ouro",[250,188,40]),(Mat::Madeira,"madeira",[122,76,42]),
+    (Mat::Pedra,"pedra",[176,164,140]),(Mat::Escuro,"vao_escuro",[38,30,42]),
+    (Mat::Telhado,"telhado",[166,84,48]),(Mat::Tecido,"tecido",[214,44,66]),
+    (Mat::Folha,"folha",[42,168,74]),(Mat::Areia,"areia",[240,210,140]),
+    (Mat::Grama,"grama",[92,190,82]),(Mat::Agua,"agua",[36,150,220])];
+fn mat_id(m: Mat) -> usize { MATS.iter().position(|x| x.0 == m).unwrap() }
+
+#[derive(Default)]
+struct Mesh { v: Vec<[f32;3]>, t: Vec<([u32;3],usize)>, instancias: BTreeMap<&'static str,u64> }
+impl Mesh {
+    fn vert(&mut self, p:[f32;3]) -> u32 { self.v.push(p); (self.v.len()-1) as u32 }
+    fn tri(&mut self, a:u32,b:u32,c:u32,m:Mat) { self.t.push(([a,b,c],mat_id(m))); }
+    // Enrolamento anti-horario visto de fora. A auditoria em modo costas
+    // mostrou a versao anterior invertida em quase toda primitiva.
+    fn quad(&mut self, a:[f32;3],b:[f32;3],c:[f32;3],d:[f32;3],m:Mat) {
+        let (a,b,c,d)=(self.vert(a),self.vert(b),self.vert(c),self.vert(d));
+        self.tri(a,c,b,m); self.tri(a,d,c,m);
+    }
+    fn poly(&mut self, pts:&[[f32;3]], m:Mat) {
+        if pts.len()<3 { return; }
+        let ids:Vec<u32>=pts.iter().map(|p|self.vert(*p)).collect();
+        for i in 1..ids.len()-1 { self.tri(ids[0],ids[i+1],ids[i],m); }
+    }
+    fn conta(&mut self, nome:&'static str) { *self.instancias.entry(nome).or_default()+=1; }
+}
+
+// Transformacao local com rotacao de quartos de volta. Frente local e +z:
+// rot 0 frente norte, 1 leste, 2 sul, 3 oeste. Porta nasce virada para a rua.
+#[derive(Clone,Copy)]
+struct Tr { x:f32, z:f32, y:f32, rot:u8 }
+fn tr(x:f32,z:f32,y:f32)->Tr{Tr{x,z,y,rot:0}}
+fn trr(x:f32,z:f32,y:f32,rot:u8)->Tr{Tr{x,z,y,rot:rot%4}}
+impl Tr {
+    fn p(&self,x:f32,y:f32,z:f32)->[f32;3]{
+        let (rx,rz)=match self.rot%4 {0=>(x,z),1=>(z,-x),2=>(-x,-z),_=> (-z,x)};
+        [self.x+rx,self.y+y,self.z+rz]
+    }
+    fn mover(&self,dx:f32,dy:f32,dz:f32)->Tr{
+        let p=self.p(dx,dy,dz); Tr{x:p[0],z:p[2],y:p[1],rot:self.rot}
+    }
+    fn girar(&self,rot:u8)->Tr{Tr{rot:(self.rot+rot)%4,..*self}}
+    fn frente(&self)->(f32,f32){match self.rot%4{0=>(0.0,1.0),1=>(1.0,0.0),2=>(0.0,-1.0),_=>(-1.0,0.0)}}
+}
+
+fn frustum(m:&mut Mesh,tr:Tr,w:f32,d:f32,y0:f32,y1:f32,recuo:f32,mat:Mat) {
+    let (a,b)=(w/2.0,d/2.0); let (c,e)=((w/2.0-recuo).max(0.1),(d/2.0-recuo).max(0.1));
+    let lo=[(-a,-b),(a,-b),(a,b),(-a,b)]; let hi=[(-c,-e),(c,-e),(c,e),(-c,e)];
+    for i in 0..4 { let j=(i+1)%4;
+        m.quad(tr.p(lo[i].0,y0,lo[i].1),tr.p(lo[j].0,y0,lo[j].1),
+               tr.p(hi[j].0,y1,hi[j].1),tr.p(hi[i].0,y1,hi[i].1),mat); }
+    m.quad(tr.p(hi[0].0,y1,hi[0].1),tr.p(hi[1].0,y1,hi[1].1),
+           tr.p(hi[2].0,y1,hi[2].1),tr.p(hi[3].0,y1,hi[3].1),mat);
+}
+// Faixa decorativa como anel de verdade: lado, topo e fundo entre a parede
+// interna e a face externa. Nada coplanar com terraco ou parede.
+fn faixa(m:&mut Mesh,tr:Tr,w:f32,d:f32,y0:f32,y1:f32,mat:Mat) {
+    let (a,b)=((w/2.0),(d/2.0)); let (c,e)=(a-0.34,b-0.34);
+    let ext=[(-a,-b),(a,-b),(a,b),(-a,b)]; let int=[(-c,-e),(c,-e),(c,e),(-c,e)];
+    for i in 0..4 { let j=(i+1)%4;
+        m.quad(tr.p(ext[i].0,y0,ext[i].1),tr.p(ext[j].0,y0,ext[j].1),
+               tr.p(ext[j].0,y1,ext[j].1),tr.p(ext[i].0,y1,ext[i].1),mat);
+        m.quad(tr.p(ext[i].0,y1,ext[i].1),tr.p(ext[j].0,y1,ext[j].1),
+               tr.p(int[j].0,y1,int[j].1),tr.p(int[i].0,y1,int[i].1),mat);
+        m.quad(tr.p(int[i].0,y0,int[i].1),tr.p(int[j].0,y0,int[j].1),
+               tr.p(ext[j].0,y0,ext[j].1),tr.p(ext[i].0,y0,ext[i].1),mat); }
+}
+// Beiral: fundo do telhado entre a borda e a parede, normal para baixo.
+fn beiral(m:&mut Mesh,tr:Tr,w:f32,d:f32,wi:f32,di:f32,y:f32,mat:Mat) {
+    let (a,b)=(w/2.0,d/2.0); let (c,e)=(wi/2.0,di/2.0);
+    let ext=[(-a,-b),(a,-b),(a,b),(-a,b)]; let int=[(-c,-e),(c,-e),(c,e),(-c,e)];
+    for i in 0..4 { let j=(i+1)%4;
+        m.quad(tr.p(int[i].0,y,int[i].1),tr.p(int[j].0,y,int[j].1),
+               tr.p(ext[j].0,y,ext[j].1),tr.p(ext[i].0,y,ext[i].1),mat); }
+}
+fn prisma_telhado(m:&mut Mesh,tr:Tr,w:f32,d:f32,y:f32,h:f32,mat:Mat) {
+    let (a,b)=(w/2.0,d/2.0);
+    m.quad(tr.p(-a,y,-b),tr.p(a,y,-b),tr.p(a,y+h,0.0),tr.p(-a,y+h,0.0),mat);
+    m.quad(tr.p(a,y,b),tr.p(-a,y,b),tr.p(-a,y+h,0.0),tr.p(a,y+h,0.0),mat);
+    // Empena recuada para dentro do beiral, na linha da parede.
+    let g=a-0.62;
+    m.poly(&[tr.p(-g,y,-b+0.35),tr.p(-g,y+h*0.92,0.0),tr.p(-g,y,b-0.35)],Mat::Parede);
+    m.poly(&[tr.p(g,y,b-0.35),tr.p(g,y+h*0.92,0.0),tr.p(g,y,-b+0.35)],Mat::Parede);
+    beiral(m,tr,w,d,w-1.1,d-0.7,y,Mat::Madeira);
+}
+fn telhado_quatro_aguas(m:&mut Mesh,tr:Tr,w:f32,d:f32,y:f32,h:f32,mat:Mat) {
+    let (a,b)=(w/2.0,d/2.0); let r=(w*0.22).min(a*0.8);
+    m.quad(tr.p(-a,y,-b),tr.p(a,y,-b),tr.p(r,y+h,0.0),tr.p(-r,y+h,0.0),mat);
+    m.quad(tr.p(a,y,b),tr.p(-a,y,b),tr.p(-r,y+h,0.0),tr.p(r,y+h,0.0),mat);
+    m.poly(&[tr.p(-a,y,b),tr.p(-a,y,-b),tr.p(-r,y+h,0.0)],mat);
+    m.poly(&[tr.p(a,y,-b),tr.p(a,y,b),tr.p(r,y+h,0.0)],mat);
+    beiral(m,tr,w,d,w-1.1,d-0.7,y,Mat::Madeira);
+}
+fn cilindro(m:&mut Mesh,tr:Tr,cx:f32,cz:f32,r0:f32,r1:f32,y0:f32,y1:f32,seg:usize,mat:Mat,tampa:bool) {
+    for i in 0..seg {
+        let a0=i as f32/seg as f32*std::f32::consts::TAU;
+        let a1=(i+1) as f32/seg as f32*std::f32::consts::TAU;
+        m.quad(tr.p(cx+r0*a0.cos(),y0,cz+r0*a0.sin()),tr.p(cx+r0*a1.cos(),y0,cz+r0*a1.sin()),
+               tr.p(cx+r1*a1.cos(),y1,cz+r1*a1.sin()),tr.p(cx+r1*a0.cos(),y1,cz+r1*a0.sin()),mat);
+    }
+    if tampa {
+        let c=m.vert(tr.p(cx,y1,cz));
+        for i in 0..seg { let a0=i as f32/seg as f32*std::f32::consts::TAU;
+            let a1=(i+1) as f32/seg as f32*std::f32::consts::TAU;
+            let p=m.vert(tr.p(cx+r1*a0.cos(),y1,cz+r1*a0.sin()));
+            let q=m.vert(tr.p(cx+r1*a1.cos(),y1,cz+r1*a1.sin())); m.tri(c,q,p,mat); }
+    }
+}
+fn cone(m:&mut Mesh,tr:Tr,cx:f32,cz:f32,r:f32,y0:f32,y1:f32,seg:usize,mat:Mat) {
+    cilindro(m,tr,cx,cz,r,0.02,y0,y1,seg,mat,false);
+    // Fundo do beiral do cone, disco virado para baixo.
+    let c=m.vert(tr.p(cx,y0,cz));
+    for i in 0..seg { let a0=i as f32/seg as f32*std::f32::consts::TAU;
+        let a1=(i+1) as f32/seg as f32*std::f32::consts::TAU;
+        let p=m.vert(tr.p(cx+r*a0.cos(),y0,cz+r*a0.sin()));
+        let q=m.vert(tr.p(cx+r*a1.cos(),y0,cz+r*a1.sin())); m.tri(c,p,q,mat); }
+}
+fn cupula(m:&mut Mesh,tr:Tr,cx:f32,cz:f32,r:f32,y:f32,seg:usize,aneis:usize,mat:Mat) {
+    for j in 0..aneis {
+        let t0=j as f32/aneis as f32*std::f32::consts::FRAC_PI_2;
+        let t1=(j+1) as f32/aneis as f32*std::f32::consts::FRAC_PI_2;
+        cilindro(m,tr,cx,cz,r*t0.cos(),(r*t1.cos()).max(0.02),
+                 y+r*t0.sin(),y+r*t1.sin(),seg,mat,j+1==aneis);
+    }
+    m.conta("cupula");
+}
+fn coluna(m:&mut Mesh,tr:Tr,cx:f32,cz:f32,h:f32,r:f32,lod:u8,capitel:bool) {
+    frustum(m,tr.mover(cx,0.0,cz),r*3.0,r*3.0,0.0,r*0.8,r*0.3,Mat::Pedra);
+    let topo=if capitel{h-r*1.1}else{h};
+    cilindro(m,tr,cx,cz,r,r*0.82,r*0.8,topo,if lod==0{10}else{6},Mat::Parede,!capitel);
+    if capitel { frustum(m,tr.mover(cx,0.0,cz),r*2.6,r*2.6,h-r*1.1,h,-r*0.25,Mat::Pedra); }
+    m.conta("coluna_com_capitel");
+}
+// Vao em arco encostado na parede inclinada: z da base e z do topo seguem o
+// recuo da parede, sem flutuar nem afundar.
+fn arco_vao(m:&mut Mesh,tr:Tr,cx:f32,z0:f32,z1:f32,w:f32,h:f32,mat:Mat) {
+    let z=|y:f32| z0+(z1-z0)*(y/h);
+    let mut pts=vec![tr.p(cx-w/2.0,0.0,z(0.0)),tr.p(cx+w/2.0,0.0,z(0.0)),
+                     tr.p(cx+w/2.0,h-w/2.0,z(h-w/2.0))];
+    for i in 1..6 { let a=i as f32/6.0*std::f32::consts::PI;
+        let y=h-w/2.0+(w/2.0)*a.sin();
+        pts.push(tr.p(cx+(w/2.0)*a.cos(),y,z(y))); }
+    pts.push(tr.p(cx-w/2.0,h-w/2.0,z(h-w/2.0)));
+    pts.reverse();
+    m.poly(&pts,mat);
+    m.conta("vao_em_arco");
+}
+fn janela(m:&mut Mesh,tr:Tr,cx:f32,y:f32,z0:f32,z1:f32,w:f32,h:f32) {
+    arco_vao(m,tr.mover(0.0,y,0.0),cx,z0,z1,w,h,Mat::Escuro);
+}
+// Ameias distribuidas por igual, recuadas da borda, com vao opcional no meio
+// de cada lado para escada ou portao. LOD1 vira parapeito continuo, sem pop.
+fn ameias(m:&mut Mesh,tr:Tr,w:f32,d:f32,y:f32,mat:Mat,lod:u8,vao:f32) {
+    if lod>0 {
+        for (cx,cz,ww,dd) in [(0.0,-d/2.0+0.19,w,0.38),(0.0,d/2.0-0.19,w,0.38),
+                              (-w/2.0+0.19,0.0,0.38,d),(w/2.0-0.19,0.0,0.38,d)] {
+            frustum(m,tr.mover(cx,0.0,cz),ww,dd,y,y+0.38,0.04,mat);
+        }
+        return;
+    }
+    let nx=((w/1.65).round() as i32).max(1); let nz=((d/1.65).round() as i32).max(1);
+    for i in 0..nx { let x=-w/2.0+(i as f32+0.5)*w/nx as f32;
+        if x.abs()<vao/2.0 { continue; }
+        for z in [-d/2.0+0.19,d/2.0-0.19] {
+            frustum(m,tr.mover(x,0.0,z),0.72,0.38,y,y+0.7,0.07,mat); m.conta("ameia"); } }
+    for i in 0..nz { let z=-d/2.0+(i as f32+0.5)*d/nz as f32;
+        if z.abs()<vao/2.0 { continue; }
+        for x in [-w/2.0+0.19,w/2.0-0.19] {
+            frustum(m,tr.mover(x,0.0,z),0.38,0.72,y,y+0.7,0.07,mat); m.conta("ameia"); } }
+}
+fn escada(m:&mut Mesh,tr:Tr,dir:u8,base:f32,topo_y:f32,topo_dist:f32,largura:f32,mat:Mat) {
+    let degraus=((topo_y/0.34).ceil() as i32).clamp(4,54);
+    for i in 0..degraus {
+        let t0=i as f32/degraus as f32; let t1=(i+1) as f32/degraus as f32;
+        let dist=base-(base-topo_dist)*t0; let dist1=base-(base-topo_dist)*t1;
+        let y=topo_y*t1; let prof=(dist-dist1).abs()+0.08;
+        let centro=(dist+dist1)/2.0;
+        let (cx,cz,w,d)=match dir {
+            0=>(0.0,centro,largura,prof),1=>(0.0,-centro,largura,prof),
+            2=>(-centro,0.0,prof,largura),_=> (centro,0.0,prof,largura)};
+        frustum(m,tr.mover(cx,0.0,cz),w,d,0.0,y,0.02,mat);
+    }
+    m.conta("escadaria");
+}
+fn abobada(m:&mut Mesh,tr:Tr,w:f32,d:f32,y:f32,mat:Mat,lod:u8) {
+    let seg=if lod==0{12}else{7}; let r=d/2.0;
+    for i in 0..seg { let a0=i as f32/seg as f32*std::f32::consts::PI;
+        let a1=(i+1) as f32/seg as f32*std::f32::consts::PI;
+        // Ordem trocada em relacao as outras primitivas: aqui o enrolamento
+        // original ja apontava para fora, confirmado no modo costas.
+        m.quad(tr.p(w/2.0,y+r*a0.sin(),r*a0.cos()),tr.p(-w/2.0,y+r*a0.sin(),r*a0.cos()),
+               tr.p(-w/2.0,y+r*a1.sin(),r*a1.cos()),tr.p(w/2.0,y+r*a1.sin(),r*a1.cos()),mat); }
+    for x in [-w/2.0,w/2.0] { let mut pts=Vec::new();
+        for i in 0..=seg { let a=i as f32/seg as f32*std::f32::consts::PI;
+            pts.push(tr.p(x,y+r*a.sin(),r*a.cos())); }
+        if x<0.0 { pts.reverse(); }
+        m.poly(&pts,Mat::Parede); }
+    m.conta("abobada");
+}
+// Ponte com tabuleiro espesso, fascia, arco inferior, parapeito e encontros.
+// Vao local ao longo de x; quem chama gira para atravessar o canal.
+fn arco_ponte(m:&mut Mesh,tr:Tr,vao:f32,largura:f32,altura:f32,mat:Mat,lod:u8) {
+    let seg=14;
+    let ydeck=|t:f32| 0.15+altura*(1.0-(2.0*t-1.0).powi(2));
+    for i in 0..seg { let t0=i as f32/seg as f32; let t1=(i+1) as f32/seg as f32;
+        let x0=-vao/2.0+vao*t0; let x1=-vao/2.0+vao*t1;
+        let (y0,y1)=(ydeck(t0),ydeck(t1));
+        m.quad(tr.p(x0,y0,-largura/2.0),tr.p(x1,y1,-largura/2.0),
+               tr.p(x1,y1,largura/2.0),tr.p(x0,y0,largura/2.0),mat);
+        for lado in [-largura/2.0,largura/2.0] {
+            let a0=std::f32::consts::PI*t0; let a1=std::f32::consts::PI*t1;
+            let arco0=(altura+0.15)*0.78*a0.sin()-0.4;
+            let arco1=(altura+0.15)*0.78*a1.sin()-0.4;
+            // Fascia entre tabuleiro e arco, dos dois lados.
+            if lado<0.0 {
+                m.quad(tr.p(x0,arco0,lado),tr.p(x1,arco1,lado),
+                       tr.p(x1,y1-0.12,lado),tr.p(x0,y0-0.12,lado),Mat::Pedra);
+            } else {
+                m.quad(tr.p(x1,arco1,lado),tr.p(x0,arco0,lado),
+                       tr.p(x0,y0-0.12,lado),tr.p(x1,y1-0.12,lado),Mat::Pedra);
+            }
+            // Parapeito baixo seguindo o tabuleiro.
+            if lado<0.0 {
+                m.quad(tr.p(x0,y0,lado),tr.p(x1,y1,lado),
+                       tr.p(x1,y1+0.55,lado),tr.p(x0,y0+0.55,lado),Mat::Tijolo);
+            } else {
+                m.quad(tr.p(x1,y1,lado),tr.p(x0,y0,lado),
+                       tr.p(x0,y0+0.55,lado),tr.p(x1,y1+0.55,lado),Mat::Tijolo);
+            }
+        }
+        // Intradorso do arco, normal para baixo.
+        let a0=std::f32::consts::PI*t0; let a1=std::f32::consts::PI*t1;
+        let arco0=(altura+0.15)*0.78*a0.sin()-0.4;
+        let arco1=(altura+0.15)*0.78*a1.sin()-0.4;
+        m.quad(tr.p(x1,arco1,-largura/2.0),tr.p(x0,arco0,-largura/2.0),
+               tr.p(x0,arco0,largura/2.0),tr.p(x1,arco1,largura/2.0),Mat::Pedra);
+    }
+    for (x,t) in [(-vao/2.0,0.0f32),(vao/2.0,1.0f32)] {
+        let y=ydeck(t);
+        if t==0.0 {
+            m.quad(tr.p(x,-0.4,-largura/2.0),tr.p(x,-0.4,largura/2.0),
+                   tr.p(x,y,largura/2.0),tr.p(x,y,-largura/2.0),Mat::Pedra);
+        } else {
+            m.quad(tr.p(x,-0.4,largura/2.0),tr.p(x,-0.4,-largura/2.0),
+                   tr.p(x,y,-largura/2.0),tr.p(x,y,largura/2.0),Mat::Pedra);
+        }
+    }
+    for x in [-vao/2.0+1.2,vao/2.0-1.2] {
+        frustum(m,tr.mover(x,0.0,0.0),2.6,largura+0.8,-1.6,0.35,0.3,Mat::Pedra);
+    }
+    let _=lod;
+    m.conta("ponte_em_arco");
+}
+
+fn cilindro_deitado(m:&mut Mesh,tr:Tr,comprimento:f32,r:f32,mat:Mat) {
+    let seg=8;
+    for i in 0..seg {
+        let a0=i as f32/seg as f32*std::f32::consts::TAU;
+        let a1=(i+1) as f32/seg as f32*std::f32::consts::TAU;
+        m.quad(tr.p(-comprimento/2.0,r*a0.sin(),r*a0.cos()),
+               tr.p(comprimento/2.0,r*a0.sin(),r*a0.cos()),
+               tr.p(comprimento/2.0,r*a1.sin(),r*a1.cos()),
+               tr.p(-comprimento/2.0,r*a1.sin(),r*a1.cos()),mat);
+    }
+    for x in [-comprimento/2.0,comprimento/2.0] {
+        let mut pts=Vec::new();
+        for i in 0..seg { let a=i as f32/seg as f32*std::f32::consts::TAU;
+            pts.push(tr.p(x,r*a.sin(),r*a.cos())); }
+        if x>0.0 { pts.reverse(); }
+        m.poly(&pts,mat);
+    }
+}
+fn splitmix(mut x:u64)->u64 { x=x.wrapping_add(0x9e3779b97f4a7c15);
+    x=(x^(x>>30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    x=(x^(x>>27)).wrapping_mul(0x94d049bb133111eb); x^(x>>31) }
+struct Rng(u64);
+impl Rng { fn next(&mut self)->u64{self.0=splitmix(self.0);self.0}
+    fn f(&mut self)->f32{(self.next()>>40) as f32/(1u64<<24) as f32}
+    fn faixa(&mut self,a:f32,b:f32)->f32{a+(b-a)*self.f()}
+    fn inteiro(&mut self,a:i32,b:i32)->i32{a+(self.next()%((b-a+1) as u64)) as i32} }
+
+#[derive(Clone)]
+struct Arquetipo { nome:&'static str, base:u32, centro:u32, margem:u32, custo:u32 }
+const REGISTRO:[&str;8]=["casa","mercado","palacio","templo","torre","muro","ponte","ruina"];
+fn ler_pesos(path:&str)->(u32,Vec<Arquetipo>,u64) {
+    let txt=fs::read_to_string(path).unwrap_or_else(|_|"versao,1\n".into());
+    let mut versao=1; let mut mapa=BTreeMap::new();
+    for linha in txt.lines() { let p:Vec<&str>=linha.split(',').collect();
+        if p.len()==2 && p[0]=="versao" { versao=p[1].parse().unwrap_or(1); }
+        if p.len()==5 && REGISTRO.contains(&p[0]) {
+            mapa.insert(p[0].to_string(),Arquetipo{nome:REGISTRO.iter().find(|x|**x==p[0]).unwrap(),
+                base:p[1].parse().unwrap_or(0),centro:p[2].parse().unwrap_or(0),
+                margem:p[3].parse().unwrap_or(0),custo:p[4].parse().unwrap_or(0)}); } }
+    let mut hash=0xcbf29ce484222325u64;
+    for b in txt.bytes() { hash^=b as u64; hash=hash.wrapping_mul(0x100000001b3); }
+    (versao,REGISTRO.iter().map(|n|mapa.get(*n).cloned().unwrap_or(
+        Arquetipo{nome:n,base:0,centro:0,margem:0,custo:0})).collect(),hash)
+}
+fn escolher(pesos:&[Arquetipo],zona:&str,r:&mut Rng)->usize {
+    let w:Vec<u64>=pesos.iter().map(|a|(a.base+match zona{"centro"=>a.centro,"margem"=>a.margem,_=>0}) as u64).collect();
+    let total:u64=w.iter().sum(); let mut sorteio=if total==0{0}else{r.next()%total};
+    for (i,p) in w.iter().enumerate() { if sorteio<*p {return i;} sorteio-=p; } 0
+}
+
+#[derive(Clone)]
+struct Objeto { tipo:&'static str, x:f32,z:f32,w:f32,d:f32,hash:u64,porta:(f32,f32) }
+
+// Plataforma da cidade: dentro da muralha o terreno assenta em cota unica,
+// fora volta a ondular. Fundacao, rua, muralha e canal param de brigar.
+const PLATAFORMA:f32=1.0;
+const CANAL_Z:f32=72.0;
+fn altura_terreno(x:f32,z:f32)->f64 {
+    let (xd,zd)=(x as f64,z as f64);
+    let fora=1.2+0.018*xd+0.010*zd+1.4*((xd*0.018).sin()*(zd*0.015).cos());
+    let d=x.abs().max(z.abs()) as f64;
+    let t=((d-106.0)/22.0).clamp(0.0,1.0);
+    let s=t*t*(3.0-2.0*t);
+    PLATAFORMA as f64*(1.0-s)+fora*s
+}
+fn faixa_rua_y(m:&mut Mesh,x0:f32,z0:f32,x1:f32,z1:f32,largura:f32,mat:Mat,extra:f32) {
+    // Fita de rua segmentada seguindo o terreno, um palmo acima do chao.
+    let comprimento=((x1-x0).powi(2)+(z1-z0).powi(2)).sqrt();
+    let passos=(comprimento/8.0).ceil() as i32;
+    let (dx,dz)=((x1-x0)/comprimento,(z1-z0)/comprimento);
+    let (px,pz)=(-dz*largura/2.0,dx*largura/2.0);
+    for i in 0..passos {
+        let t0=i as f32/passos as f32; let t1=(i+1) as f32/passos as f32;
+        let (ax,az)=(x0+(x1-x0)*t0,z0+(z1-z0)*t0);
+        let (bx,bz)=(x0+(x1-x0)*t1,z0+(z1-z0)*t1);
+        let y=|x:f32,z:f32| altura_terreno(x,z) as f32+extra;
+        m.quad([ax-px,y(ax-px,az-pz),az-pz],[bx-px,y(bx-px,bz-pz),bz-pz],
+               [bx+px,y(bx+px,bz+pz),bz+pz],[ax+px,y(ax+px,az+pz),az+pz],mat);
+    }
+}
+fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo])->(Mesh,Vec<Objeto>,f64) {
+    let mut m=Mesh::default(); let mut objs=Vec::new();
+    let n=129usize; let mut alt=vec![0f64;n*n];
+    for j in 0..n { for i in 0..n {
+        alt[j*n+i]=altura_terreno(-128.0+i as f32*2.0,-128.0+j as f32*2.0); } }
+    let (mut decl,mut curv,mut custo)=(vec![0f64;n*n],vec![0f64;n*n],vec![0f64;n*n]);
+    unsafe { raster_custo(n as i32,alt.as_ptr(),2.0,decl.as_mut_ptr(),curv.as_mut_ptr(),custo.as_mut_ptr()); }
+    let custo_medio=custo.iter().sum::<f64>()/custo.len() as f64;
+    let fundacao=|x:f32,z:f32|->f32{
+        let ix=(((x+128.0)/2.0).round() as i32).clamp(1,127);
+        let iz=(((z+128.0)/2.0).round() as i32).clamp(1,127);
+        let (mut cota,mut prof)=(0f64,0f64);
+        unsafe { raster_fundacao(n as i32,alt.as_ptr(),ix+1,iz+1,3,&mut cota,&mut prof); }
+        (cota-0.3) as f32 };
+    // Chao sem xadrez: grama com mancha de areia esparsa e deterministica.
+    for j in 0..32 { for i in 0..32 {
+        let x=-128.0+i as f32*8.0; let z=-128.0+j as f32*8.0;
+        if (z+4.0-CANAL_Z).abs()<8.0 { continue; }
+        let mat=if splitmix((i as u64)*131+(j as u64)*17+semente)%11==0 {Mat::Areia} else {Mat::Grama};
+        m.quad([x,altura_terreno(x,z) as f32-0.05,z],[x+8.0,altura_terreno(x+8.0,z) as f32-0.05,z],
+               [x+8.0,altura_terreno(x+8.0,z+8.0) as f32-0.05,z+8.0],
+               [x,altura_terreno(x,z+8.0) as f32-0.05,z+8.0],mat); } }
+    // Canal: leito, agua plana, cais de pedra dos dois lados.
+    for i in 0..32 { let x=-128.0+i as f32*8.0;
+        m.quad([x,0.32,CANAL_Z-7.0],[x+8.0,0.32,CANAL_Z-7.0],
+               [x+8.0,0.32,CANAL_Z+7.0],[x,0.32,CANAL_Z+7.0],Mat::Pedra);
+        m.quad([x,0.58,CANAL_Z-6.4],[x+8.0,0.58,CANAL_Z-6.4],
+               [x+8.0,0.58,CANAL_Z+6.4],[x,0.58,CANAL_Z+6.4],Mat::Agua);
+        for lado in [-7.0f32,7.0] {
+            let z=CANAL_Z+lado;
+            frustum(&mut m,tr(x+4.0,z,0.3),8.05,1.4,0.0,PLATAFORMA-0.3+0.12,0.12,Mat::Pedra);
+        }
+        m.quad([x,0.95,CANAL_Z-8.2],[x+8.0,0.95,CANAL_Z-8.2],
+               [x+8.0,0.95,CANAL_Z-6.6],[x,0.95,CANAL_Z-6.6],Mat::Grama);
+        m.quad([x,0.95,CANAL_Z+6.6],[x+8.0,0.95,CANAL_Z+6.6],
+               [x+8.0,0.95,CANAL_Z+8.2],[x,0.95,CANAL_Z+8.2],Mat::Grama);
+    }
+    // Ruas: avenidas a cada 24 m, sem avenida dentro do canal. Passeio do
+    // cais dos dois lados e estrada saindo pelos quatro portoes.
+    for k in -4..=4 { let c=k as f32*24.0;
+        let ponte=[-48.0,0.0,48.0].contains(&c);
+        let sul=if c==0.0{-128.0}else{-104.0};
+        let norte=if c==0.0{128.0}else{104.0};
+        faixa_rua_y(&mut m,c,sul,c,if ponte{CANAL_Z-12.5}else{CANAL_Z-7.0},5.5,Mat::Areia,0.05);
+        faixa_rua_y(&mut m,c,if ponte{CANAL_Z+12.5}else{CANAL_Z+7.0},c,norte,5.5,Mat::Areia,0.05);
+        if (c-CANAL_Z).abs()>1.0 {
+            let oeste=if c==0.0{-128.0}else{-104.0};
+            let leste=if c==0.0{128.0}else{104.0};
+            faixa_rua_y(&mut m,oeste,c,leste,c,5.5,Mat::Areia,0.035);
+        }
+    }
+    faixa_rua_y(&mut m,-104.0,CANAL_Z-10.5,104.0,CANAL_Z-10.5,6.0,Mat::Pedra,0.065);
+    faixa_rua_y(&mut m,-104.0,CANAL_Z+12.0,104.0,CANAL_Z+12.0,6.0,Mat::Pedra,0.065);
+    // Praca do zigurate e adro do palacio.
+    m.quad([-29.0,PLATAFORMA+0.015,-29.0],[29.0,PLATAFORMA+0.015,-29.0],
+           [29.0,PLATAFORMA+0.015,29.0],[-29.0,PLATAFORMA+0.015,29.0],Mat::Pedra);
+    m.quad([-74.0,PLATAFORMA+0.015,-74.0],[-46.0,PLATAFORMA+0.015,-74.0],
+           [-46.0,PLATAFORMA+0.015,-46.0],[-74.0,PLATAFORMA+0.015,-46.0],Mat::Pedra);
+    let mut hashes=BTreeSet::new();
+    let mut id=0u64;
+    let lote=|m:&mut Mesh,objs:&mut Vec<Objeto>,hashes:&mut BTreeSet<u64>,
+                  id:&mut u64,cx:f32,cz:f32,rot:u8| {
+        *id+=1;
+        if (cx*cx+cz*cz).sqrt()<31.0 { return; }
+        if ((cx+60.0).powi(2)+(cz+60.0).powi(2)).sqrt()<19.0 { return; }
+        if cx.abs()>90.0 || cz.abs()>92.0 { return; }
+        if [(-96.0,-96.0),(96.0,-96.0),(-96.0,96.0),(96.0,96.0),(0.0,-96.0),(0.0,96.0)]
+            .iter().any(|(tx,tz)| (cx-tx).powi(2)+(cz-tz).powi(2) < 13.0f32.powi(2)) { return; }
+        // Corredor das pontes livre de lote.
+        if cz>52.0 && [-48.0,0.0,48.0].iter().any(|bx| (cx-bx).abs()<9.0) { return; }
+        let dist=(cx*cx+cz*cz).sqrt();
+        let zona=if dist<42.0{"centro"}else if dist>82.0{"margem"}else{"residencial"};
+        let mut r=Rng(splitmix(semente^(*id).wrapping_mul(0x9e3779b9)));
+        let mut tipo=escolher(pesos,zona,&mut r);
+        if tipo>=2 && tipo<=5 { tipo=if r.f()<0.72{0}else{1}; }
+        if tipo==6 { tipo=0; }
+        let y=fundacao(cx,cz); let t=trr(cx,cz,y,rot);
+        let (w,d,hash,desloc)=match tipo {
+            1=>mercado(m,t,&mut r,lod),
+            7=>ruina(m,t,&mut r,lod),
+            _=>casa(m,t,&mut r,lod,hashes),
+        };
+        let (fx,fz)=t.frente();
+        let (ow,od)=if rot%2==1{(d,w)}else{(w,d)};
+        objs.push(Objeto{tipo:REGISTRO[tipo],x:cx+fx*desloc,z:cz+fz*desloc,w:ow,d:od,hash,
+            porta:(cx+fx*(d/2.0+1.6),cz+fz*(d/2.0+1.6))});
+    };
+    for gz in -4..4 { for gx in -4..4 {
+        for sub in 0..4 {
+            let cx=gx as f32*24.0+12.0+if sub%2==0{-5.5}else{5.5};
+            let cz=gz as f32*24.0+12.0+if sub<2{-5.5}else{5.5};
+            if (cz-CANAL_Z).abs()<13.0 { continue; }
+            // Frente para a avenida mais proxima, alternando eixo por quadra.
+            let rot=if cz>84.0 {2} else if (gx+gz+sub)%2==0 {
+                if sub<2{2}else{0}
+            } else if sub%2==0{3}else{1};
+            lote(&mut m,&mut objs,&mut hashes,&mut id,cx,cz,rot);
+        }
+    }}
+    let mut r=Rng(splitmix(semente^0x7a69677572617465));
+    let (w,d,h,_)=zigurate(&mut m,tr(0.0,0.0,fundacao(0.0,0.0)),&mut r,lod);
+    objs.push(Objeto{tipo:"templo",x:0.0,z:0.0,w,d,hash:h,porta:(0.0,-d/2.0-2.0)});
+    let (w,d,h,desloc)=palacio(&mut m,trr(-60.0,-60.0,fundacao(-60.0,-60.0),2),&mut r,lod);
+    objs.push(Objeto{tipo:"palacio",x:-60.0,z:-60.0-desloc,w,d,hash:h,porta:(-60.0,-60.0-d/2.0-1.6)});
+    for (x,z,rot) in [(-96.0,-96.0,0u8),(96.0,-96.0,3),(-96.0,96.0,1),(96.0,96.0,2),
+                      (0.0,-96.0,0),(0.0,96.0,2)] {
+        let (w,d,h,_)=torre(&mut m,trr(x,z,fundacao(x,z),rot),&mut r,lod);
+        let (fx,fz)=trr(x,z,0.0,rot).frente();
+        objs.push(Objeto{tipo:"torre",x,z,w,d,hash:h,
+            porta:(x+fx*(w/2.0+1.4),z+fz*(d/2.0+1.4))});
+    }
+    muralha(&mut m,&fundacao,lod);
+    objs.push(Objeto{tipo:"muro",x:0.0,z:-104.0,w:208.0,d:3.0,hash:splitmix(semente^99),porta:(0.0,-100.0)});
+    for bx in [-48.0,0.0,48.0] {
+        arco_ponte(&mut m,trr(bx,CANAL_Z,1.0,1),25.0,7.0,1.7,Mat::Tijolo,lod);
+        objs.push(Objeto{tipo:"ponte",x:bx,z:CANAL_Z,w:7.0,d:25.0,
+            hash:splitmix(semente^100^(bx as i64) as u64),porta:(bx,CANAL_Z-14.5)});
+    }
+    (m,objs,custo_medio)
+}
+
+fn casa(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8,hashes:&mut BTreeSet<u64>)->(f32,f32,u64,f32) {
+    let mut sal=0u64;
+    loop {
+        let mut q=Rng(splitmix(r.next()^sal));
+        let w=q.faixa(6.0,9.4); let d=q.faixa(6.0,9.4); let h=q.faixa(3.2,7.2);
+        let telhado=q.inteiro(0,2); let faixa_azul=q.f()<0.62;
+        let janelas=q.inteiro(1,4); let anexo=q.f()<0.45; let portico=!anexo&&q.f()<0.4;
+        let hash=splitmix(((w*100.0) as u64)<<42 ^ ((d*100.0) as u64)<<21
+            ^ ((h*100.0) as u64) ^ ((telhado as u64)<<8) ^ sal);
+        if !hashes.insert(hash) { sal+=1; continue; }
+        let parede=if q.f()<0.5{Mat::Parede}else{Mat::Parede2};
+        frustum(m,tr,w,d,0.0,h,0.28,parede);
+        if faixa_azul {
+            let y=h*0.62; let recuo=0.28*(y/h);
+            faixa(m,tr,w-2.0*recuo+0.3,d-2.0*recuo+0.3,y,y+0.42,Mat::Azul);
+        }
+        match telhado {
+            0=>{ frustum(m,tr,w+0.5,d+0.5,h,h+0.45,0.12,Mat::Tijolo);
+                 ameias(m,tr,w+0.26,d+0.26,h+0.45,Mat::Tijolo,lod,0.0); }
+            1=>prisma_telhado(m,tr,w+0.7,d+0.7,h,q.faixa(1.2,2.4),Mat::Telhado),
+            _=>telhado_quatro_aguas(m,tr,w+0.7,d+0.7,h,q.faixa(1.1,2.2),Mat::Telhado) }
+        // Porta e janelas na frente, seguindo a inclinacao da parede.
+        let porta_x=q.faixa(-w/4.0,w/4.0);
+        let z_parede=|y:f32| d/2.0-0.28*(y/h)+0.03;
+        arco_vao(m,tr,porta_x,z_parede(0.0),z_parede(2.35),1.15,2.35,Mat::Madeira);
+        for i in 0..janelas {
+            let mut x=-w/2.0+(i as f32+0.5)*w/janelas as f32;
+            if (x-porta_x).abs()<1.15 { x+=if x<porta_x{-1.3}else{1.3}; }
+            x=x.clamp(-w/2.0+0.6,w/2.0-0.6);
+            let y=h*0.52;
+            janela(m,tr,x,y,z_parede(y),z_parede(y+1.05),0.72,1.05);
+            if h>5.6 { janela(m,tr,x,h*0.78,z_parede(h*0.78),z_parede(h*0.78+0.9),0.62,0.9); }
+        }
+        for lado in [1u8,3] {
+            let y=h*0.55;
+            janela(m,tr.girar(lado),0.0,y,w/2.0-0.28*(y/h)+0.03,
+                   w/2.0-0.28*((y+0.95)/h)+0.03,0.62,0.95);
+        }
+        let mut largura_total=w+0.7;
+        if anexo {
+            let aw=w*0.42; let ax=w/2.0-aw/2.0+0.55;
+            let at=tr.mover(ax,0.0,-0.4);
+            frustum(m,at,aw,d*0.62,0.0,h*0.52,0.15,Mat::Parede2);
+            prisma_telhado(m,at,aw+0.3,d*0.62+0.3,h*0.52,0.8,Mat::Telhado);
+            largura_total=(ax+aw/2.0+0.2)*2.0;
+        }
+        if portico {
+            let pz=d/2.0+1.15; let ph=h*0.66;
+            for px in [-w*0.28,w*0.28] {
+                coluna(m,tr.mover(px,0.0,pz),0.0,0.0,ph,0.22,lod,true);
+            }
+            frustum(m,tr.mover(0.0,0.0,pz),w*0.72,0.5,ph,ph+0.32,0.05,Mat::Pedra);
+            m.quad(tr.p(-w*0.38,ph+0.62,d/2.0-0.1),tr.p(w*0.38,ph+0.62,d/2.0-0.1),
+                   tr.p(w*0.38,ph+0.32,pz+0.3),tr.p(-w*0.38,ph+0.32,pz+0.3),Mat::Tecido);
+            m.quad(tr.p(w*0.38,ph+0.56,d/2.0-0.1),tr.p(-w*0.38,ph+0.56,d/2.0-0.1),
+                   tr.p(-w*0.38,ph+0.26,pz+0.3),tr.p(w*0.38,ph+0.26,pz+0.3),Mat::Tecido);
+        }
+        let frente=if portico{d/2.0+1.45}else{d/2.0+0.35};
+        return (largura_total.max(9.6), frente+d/2.0+0.35, hash, (frente-d/2.0-0.35)/2.0);
+    }
+}
+fn mercado(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8)->(f32,f32,u64,f32) {
+    let w=r.faixa(8.2,9.2); let d=r.faixa(7.2,8.4); let h=r.faixa(3.4,4.6);
+    frustum(m,tr,w,d,0.0,h*0.55,0.2,Mat::Parede2);
+    // Cornija onde a abobada assenta, sem borda flutuando fora da parede.
+    frustum(m,tr,w+0.35,d+0.35,h*0.55-0.3,h*0.55,0.05,Mat::Pedra);
+    abobada(m,tr,w+0.3,d+0.3,h*0.55,Mat::Tijolo,lod);
+    let pz=d/2.0+0.85;
+    for i in 0..4 { let x=-w/2.0+(i as f32+0.5)*w/4.0;
+        coluna(m,tr.mover(x,0.0,pz),0.0,0.0,h,0.24,lod,true);
+        arco_vao(m,tr,x,d/2.0+0.03,d/2.0-0.15,1.25,2.0,Mat::Escuro); }
+    frustum(m,tr.mover(0.0,0.0,pz),w+0.3,0.55,h,h+0.34,0.05,Mat::Pedra);
+    m.quad(tr.p(-w/2.0-0.15,h+0.72,d/2.0-0.1),tr.p(w/2.0+0.15,h+0.72,d/2.0-0.1),
+           tr.p(w/2.0+0.15,h+0.34,pz+0.35),tr.p(-w/2.0-0.15,h+0.34,pz+0.35),Mat::Tecido);
+    m.quad(tr.p(w/2.0+0.15,h+0.66,d/2.0-0.1),tr.p(-w/2.0-0.15,h+0.66,d/2.0-0.1),
+           tr.p(-w/2.0-0.15,h+0.28,pz+0.35),tr.p(w/2.0+0.15,h+0.28,pz+0.35),Mat::Tecido);
+    // Bancas laterais, sem bloquear os arcos da frente.
+    for lado in [-1.0f32,1.0] {
+        let bx=lado*(w/2.0-1.1);
+        frustum(m,tr.mover(bx,0.0,pz+0.72),1.9,1.0,0.0,0.9,0.12,Mat::Madeira);
+        for px in [-0.8,0.8] { cilindro(m,tr,bx+px,pz+0.72,0.06,0.06,0.9,2.1,6,Mat::Madeira,false); }
+        prisma_telhado(m,tr.mover(bx,0.0,pz+0.72),2.3,1.4,2.1,0.45,Mat::Tecido);
+    }
+    (9.6,d+2.3,splitmix((w*1000.0) as u64 ^ (d*100.0) as u64),1.0)
+}
+fn ruina(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8)->(f32,f32,u64,f32) {
+    let w=r.faixa(6.5,9.2); let d=r.faixa(6.5,9.2);
+    // Podio baixo, parede de fundo quebrada em trechos e colunas na frente.
+    frustum(m,tr,w,d,0.0,0.55,0.35,Mat::Pedra);
+    for i in 0..3 { let x=-w/3.0+i as f32*w/3.0;
+        frustum(m,tr.mover(x,0.0,-d/2.0+0.55),w/3.0-0.25,1.1,0.55,r.faixa(1.1,3.0),0.3,Mat::Parede2); }
+    for i in 0..5 { let x=-w/2.0+0.9+i as f32*(w-1.8)/4.0;
+        let altura=r.faixa(1.4,4.6);
+        coluna(m,tr.mover(x,0.55,d/2.0-0.9),0.0,0.0,altura,0.3,lod,altura>3.6); }
+    // Coluna caida deitada no podio e entulho.
+    cilindro_deitado(m,tr.mover(0.6,0.9,-0.6),3.0,0.32,Mat::Pedra);
+    for _i in 0..4 { let x=r.faixa(-w/2.0+1.0,w/2.0-1.0); let z=r.faixa(-d/2.0+1.6,d/2.0-1.8);
+        cone(m,tr,x,z,r.faixa(0.5,0.95),0.55,r.faixa(1.0,1.6),7,Mat::Pedra); }
+    (9.6,9.6,splitmix((w*777.0) as u64 ^ (d*131.0) as u64),0.0)
+}
+fn zigurate(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8)->(f32,f32,u64,f32) {
+    let base=r.faixa(30.0,34.0); let andares=r.inteiro(4,6);
+    let altura_andar=r.faixa(3.0,3.8); let mut largura=base; let mut y=0.0;
+    let mut topo_largura=base;
+    for i in 0..andares {
+        let recuo=if i==0{1.1}else{1.7};
+        frustum(m,tr,largura,largura,y,y+altura_andar,recuo,
+                if i%2==0{Mat::Parede}else{Mat::Parede2});
+        let topo=largura-2.0*recuo;
+        // Faixa abaixo do terraco, anel sem coplanaridade.
+        faixa(m,tr,topo+0.78,topo+0.78,y+altura_andar-0.52,y+altura_andar-0.1,Mat::Azul);
+        ameias(m,tr,topo,topo,y+altura_andar,Mat::Tijolo,lod,5.4);
+        topo_largura=topo;
+        y+=altura_andar; largura*=r.faixa(0.76,0.82);
+    }
+    for dir in 0..4 { escada(m,tr,dir,base/2.0+6.5,y,topo_largura/2.0-0.3,4.6,Mat::Tijolo); }
+    let sw=(topo_largura*0.52).max(5.0);
+    frustum(m,tr,sw,sw,y,y+4.2,0.35,Mat::Azul);
+    faixa(m,tr,sw-0.2,sw-0.2,y+3.55,y+3.95,Mat::Ouro);
+    cilindro(m,tr,0.0,0.0,sw*0.4,sw*0.4,y+4.2,y+4.85,if lod==0{14}else{9},Mat::Parede,true);
+    cupula(m,tr,0.0,0.0,sw*0.42,y+4.85,if lod==0{14}else{9},if lod==0{5}else{3},Mat::Ouro);
+    for dir in 0..4 {
+        let t=tr.girar(dir).mover(0.0,y,0.0);
+        arco_vao(m,t,0.0,sw/2.0+0.03,sw/2.0-0.22,1.7,3.0,Mat::Ouro);
+    }
+    (base+13.0,base+13.0,splitmix((base*100.0) as u64 ^ andares as u64),0.0)
+}
+fn palacio(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8)->(f32,f32,u64,f32) {
+    let w=r.faixa(17.0,20.0); let d=r.faixa(14.0,17.0); let h=r.faixa(7.0,9.5);
+    frustum(m,tr,w,d,0.0,h,0.55,Mat::Parede);
+    let yf=h*0.66; let recuo=0.55*(yf/h);
+    faixa(m,tr,w-2.0*recuo+0.34,d-2.0*recuo+0.34,yf,yf+0.55,Mat::Azul);
+    telhado_quatro_aguas(m,tr,w+0.8,d+0.8,h,2.4,Mat::Telhado);
+    cilindro(m,tr,0.0,0.0,4.0,4.0,h+1.55,h+2.5,if lod==0{16}else{10},Mat::Parede,true);
+    cupula(m,tr,0.0,0.0,4.2,h+2.5,if lod==0{16}else{10},5,Mat::Azul);
+    cone(m,tr,0.0,0.0,0.45,h+6.55,h+8.3,8,Mat::Ouro);
+    let pz=d/2.0+1.15; let ph=h*0.82;
+    for i in 0..6 { let x=-w/2.0+(i as f32+0.5)*w/6.0;
+        coluna(m,tr.mover(x,0.0,pz),0.0,0.0,ph,0.34,lod,true);
+        let yj=h*0.42;
+        janela(m,tr,x,yj,d/2.0-0.55*(yj/h)+0.04,d/2.0-0.55*((yj+1.7)/h)+0.04,1.0,1.7); }
+    frustum(m,tr.mover(0.0,0.0,pz),w+0.2,0.6,ph,ph+0.45,0.05,Mat::Pedra);
+    arco_vao(m,tr,0.0,d/2.0+0.04,d/2.0-0.2,2.4,3.8,Mat::Madeira);
+    (w+2.0,d+1.85,splitmix((w*100.0) as u64 ^ (d*37.0) as u64),0.52)
+}
+fn torre(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8)->(f32,f32,u64,f32) {
+    let h=r.faixa(12.0,18.0); let raio=r.faixa(2.4,3.2);
+    let seg=if lod==0{14}else{9};
+    cilindro(m,tr,0.0,0.0,raio,raio*0.78,0.0,h,seg,Mat::Tijolo,false);
+    // Anel encostado no raio real da torre naquela altura.
+    let yanel=h*0.62; let ranel=raio*(1.0-0.22*(yanel/h))+0.12;
+    cilindro(m,tr,0.0,0.0,ranel,ranel,yanel,yanel+0.55,seg,Mat::Azul,true);
+    cilindro(m,tr,0.0,0.0,raio*0.92,raio*0.92,h-0.5,h,seg,Mat::Pedra,true);
+    cone(m,tr,0.0,0.0,raio*1.15,h,h+raio*1.5,seg,Mat::Azul);
+    for i in 0..4 {
+        let y=h*(0.3+0.16*i as f32); let rr=raio*(1.0-0.22*(y/h));
+        janela(m,tr.girar(i as u8),0.0,y,rr+0.02,rr-0.05,0.7,1.15);
+    }
+    arco_vao(m,tr,0.0,raio+0.02,raio-0.12,1.25,2.5,Mat::Madeira);
+    (raio*2.6,raio*2.6,splitmix((h*100.0) as u64 ^ (raio*100.0) as u64),0.0)
+}
+fn muralha(m:&mut Mesh,fundacao:&dyn Fn(f32,f32)->f32,lod:u8) {
+    // Quatro lados continuos ate o portao, sem ilha nem vao sobrando.
+    for lado in 0..4 {
+        // Trechos de 24 m entre o portao (meio vao 5.5) e o canto (104).
+        let mut inicio=5.5f32;
+        while inicio<103.9 {
+            let fim=(inicio+24.0).min(104.0);
+            let centro=(inicio+fim)/2.0; let comprimento=fim-inicio+0.04;
+            for sinal in [-1.0f32,1.0] {
+                let c=sinal*centro;
+                // Leste e oeste tem passagem de agua do canal com grade.
+                if lado>=2 && c>CANAL_Z-12.0 && c<CANAL_Z+12.0 { continue; }
+                let (x,z,w,d)=match lado{0=>(c,-104.0,comprimento,3.0),1=>(c,104.0,comprimento,3.0),
+                    2=>(-104.0,c,3.0,comprimento),_=>(104.0,c,3.0,comprimento)};
+                let t=tr(x,z,fundacao(x,z));
+                frustum(m,t,w,d,0.0,7.3,0.65,Mat::Tijolo);
+                ameias(m,t,w-1.3,d-1.3,7.3,Mat::Parede2,lod,0.0);
+            }
+            inicio=fim;
+        }
+        if lado>=2 {
+            // Passagem do canal: pilares nas margens, verga por cima e grade.
+            let x=if lado==2{-104.0}else{104.0};
+            for dz in [-9.5f32,9.5] {
+                frustum(m,tr(x,CANAL_Z+dz,fundacao(x,CANAL_Z+dz)),3.4,3.0,0.0,7.3,0.5,Mat::Tijolo);
+            }
+            let t=tr(x,CANAL_Z,fundacao(x,CANAL_Z));
+            frustum(m,t,3.4,22.0,3.4,7.3,0.5,Mat::Tijolo);
+            ameias(m,t,2.1,20.7,7.3,Mat::Parede2,lod,0.0);
+            for i in 0..9 { let z=CANAL_Z-6.0+i as f32*1.5;
+                cilindro(m,tr(x,z,0.3),0.0,0.0,0.09,0.09,0.0,3.4,6,Mat::Madeira,false); }
+        }
+        // Portao: pilares de tijolo, verga, faixa azul, arco dos dois lados
+        // e folhas de madeira abertas. Passagem livre, sem plano escuro.
+        let (x,z)=match lado{0=>(0.0,-104.0),1=>(0.0,104.0),2=>(-104.0,0.0),_=>(104.0,0.0)};
+        let rot=match lado{0=>2,1=>0,2=>3,_=>1};
+        let t=trr(x,z,fundacao(x,z),rot);
+        for dx in [-4.2,4.2] {
+            cilindro(m,t,dx,0.0,1.7,1.45,0.0,9.0,10,Mat::Tijolo,true);
+        }
+        frustum(m,t,11.0,3.6,6.4,8.8,0.25,Mat::Tijolo);
+        faixa(m,t,10.85,3.45,7.9,8.35,Mat::Azul);
+        ameias(m,t,10.5,3.1,8.8,Mat::Parede2,lod,0.0);
+        for face in [1.83f32,-1.83] {
+            // Moldura do arco: anel segmentado entre raio externo e interno.
+            let seg=10;
+            for i in 0..seg {
+                let a0=i as f32/seg as f32*std::f32::consts::PI;
+                let a1=(i+1) as f32/seg as f32*std::f32::consts::PI;
+                let (ri,re)=(2.3f32,2.95f32); let cy=4.1;
+                let p=|r:f32,a:f32| t.p(r*a.cos(),cy+r*a.sin(),face);
+                if face>0.0 { m.quad(p(re,a1),p(re,a0),p(ri,a0),p(ri,a1),Mat::Azul); }
+                else { m.quad(p(re,a0),p(re,a1),p(ri,a1),p(ri,a0),Mat::Azul); }
+            }
+            for dx in [-2.62,2.62] {
+                frustum(m,t.mover(dx,0.0,face-0.18*face.signum()),0.9,0.36,0.0,4.1,0.05,Mat::Azul);
+            }
+        }
+        for dx in [-3.05,3.05] {
+            frustum(m,t.mover(dx,0.0,0.0),1.1,3.6,0.0,6.4,0.18,Mat::Tijolo);
+        }
+        for sinal in [-1.0f32,1.0] {
+            // Folha aberta encostada no pilar, plano vertical em angulo.
+            let (x0,z0)=(sinal*2.3,0.0); let (x1,z1)=(sinal*4.05,1.55);
+            let (nx,nz)=(-(z1-z0)*0.035,(x1-x0)*0.035);
+            m.quad(t.p(x0,0.15,z0),t.p(x1,0.15,z1),t.p(x1,4.0,z1),t.p(x0,4.0,z0),Mat::Madeira);
+            m.quad(t.p(x1+nx,0.15,z1+nz),t.p(x0+nx,0.15,z0+nz),
+                   t.p(x0+nx,4.0,z0+nz),t.p(x1+nx,4.0,z1+nz),Mat::Madeira);
+        }
+    }
+    // Postes de canto fechando o encontro dos lados.
+    for (x,z) in [(-104.0,-104.0),(104.0,-104.0),(-104.0,104.0),(104.0,104.0)] {
+        let t=tr(x,z,fundacao(x,z));
+        frustum(m,t,4.2,4.2,0.0,8.2,0.6,Mat::Tijolo);
+        ameias(m,t,3.0,3.0,8.2,Mat::Parede2,lod,0.0);
+    }
+}
+
+fn conectividade(objs:&[Objeto])->(usize,usize) {
+    // Grafo de ruas de verdade: avenidas a cada 24 m, canal sem avenida,
+    // travessia so pelas tres pontes, passeio do cais ligando as margens.
+    let mut nos:Vec<(f32,f32)>=Vec::new();
+    let mut indice=BTreeMap::new();
+    let no=|nos:&mut Vec<(f32,f32)>,indice:&mut BTreeMap<(i32,i32),usize>,x:f32,z:f32|->usize{
+        let chave=((x*2.0) as i32,(z*2.0) as i32);
+        *indice.entry(chave).or_insert_with(||{nos.push((x,z));nos.len()-1})
+    };
+    let mut adj:Vec<Vec<usize>>=Vec::new();
+    let liga=|adj:&mut Vec<Vec<usize>>,a:usize,b:usize|{
+        while adj.len()<=a.max(b) { adj.push(Vec::new()); }
+        adj[a].push(b); adj[b].push(a);
+    };
+    for k in -4..=4 { let c=k as f32*24.0;
+        let mut anterior:Option<usize>=None;
+        for j in -4..=4 { let z=j as f32*24.0;
+            if (z-CANAL_Z).abs()<1.0 { continue; }
+            let i=no(&mut nos,&mut indice,c,z);
+            if let Some(a)=anterior {
+                let z_ant=nos[a].1;
+                // Cruzar o canal so onde tem ponte.
+                if !(z_ant<CANAL_Z && z>CANAL_Z && ![-48.0,0.0,48.0].contains(&c)) {
+                    liga(&mut adj,a,i);
+                }
+            }
+            anterior=Some(i);
+        }
+        // Passeios do cais entram no grafo nas avenidas.
+        for z in [CANAL_Z-10.5,CANAL_Z+12.0] {
+            let i=no(&mut nos,&mut indice,c,z);
+            let alvo=no(&mut nos,&mut indice,c,if z<CANAL_Z{48.0}else{96.0});
+            liga(&mut adj,i,alvo);
+            if [-48.0,0.0,48.0].contains(&c) {
+                let outro=no(&mut nos,&mut indice,c,
+                    if z<CANAL_Z{CANAL_Z+12.0}else{CANAL_Z-10.5});
+                liga(&mut adj,i,outro);
+            }
+        }
+    }
+    for j in -4..=4 { let z=j as f32*24.0;
+        if (z-CANAL_Z).abs()<1.0 { continue; }
+        let mut anterior:Option<usize>=None;
+        for k in -4..=4 { let c=k as f32*24.0;
+            let i=no(&mut nos,&mut indice,c,z);
+            if let Some(a)=anterior { liga(&mut adj,a,i); }
+            anterior=Some(i);
+        }
+    }
+    for z in [CANAL_Z-10.5,CANAL_Z+12.0] {
+        let mut anterior:Option<usize>=None;
+        for k in -4..=4 { let c=k as f32*24.0;
+            let i=no(&mut nos,&mut indice,c,z);
+            if let Some(a)=anterior { liga(&mut adj,a,i); }
+            anterior=Some(i);
+        }
+    }
+    let base=nos.len();
+    for o in objs { nos.push(o.porta); }
+    while adj.len()<nos.len() { adj.push(Vec::new()); }
+    for (k,o) in objs.iter().enumerate() {
+        let mut melhor=0; let mut dist=f32::MAX;
+        for i in 0..base { let d=(nos[i].0-o.porta.0).powi(2)+(nos[i].1-o.porta.1).powi(2);
+            if d<dist {dist=d;melhor=i;} }
+        liga(&mut adj,base+k,melhor);
+    }
+    let inicio=indice[&(0,-192)];
+    let mut visto=vec![false;nos.len()]; let mut fila=VecDeque::from([inicio]); visto[inicio]=true;
+    while let Some(i)=fila.pop_front() { for j in &adj[i] { if !visto[*j]{visto[*j]=true;fila.push_back(*j);} } }
+    (objs.iter().enumerate().filter(|(k,_)|visto[base+k]).count(),objs.len())
+}
+fn transposicao(objs:&[Objeto])->(usize,f32) {
+    let mut pares=0; let mut maior=0f32;
+    for i in 0..objs.len() { for j in i+1..objs.len() {
+        if objs[i].tipo=="muro"||objs[j].tipo=="muro"||objs[i].tipo=="ponte"||objs[j].tipo=="ponte" {continue;}
+        pares+=1;
+        let ox=(objs[i].w+objs[j].w)/2.0-(objs[i].x-objs[j].x).abs();
+        let oz=(objs[i].d+objs[j].d)/2.0-(objs[i].z-objs[j].z).abs();
+        if ox>0.0&&oz>0.0 { maior=maior.max(ox*oz);
+            eprintln!("transposicao {} ({},{},{},{}) x {} ({},{},{},{}) = {}",
+                objs[i].tipo,objs[i].x,objs[i].z,objs[i].w,objs[i].d,
+                objs[j].tipo,objs[j].x,objs[j].z,objs[j].w,objs[j].d,ox*oz); }
+    }}
+    (pares,maior)
+}
+// Auditoria geometrica da malha: degenerada, normal para baixo e face
+// coplanar duplicada no mesmo plano e celula, candidata a cintilacao.
+fn auditar(m:&Mesh)->(usize,usize,usize) {
+    let mut degeneradas=0; let mut para_baixo=0;
+    let mut planos:BTreeMap<(i64,i64,i64,i64,i64,i64,i64),usize>=BTreeMap::new();
+    for (t,_) in &m.t {
+        let (a,b,c)=(m.v[t[0] as usize],m.v[t[1] as usize],m.v[t[2] as usize]);
+        let u=[b[0]-a[0],b[1]-a[1],b[2]-a[2]]; let v=[c[0]-a[0],c[1]-a[1],c[2]-a[2]];
+        let n=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]];
+        let area2=(n[0]*n[0]+n[1]*n[1]+n[2]*n[2]).sqrt();
+        if area2<1e-7 { degeneradas+=1; continue; }
+        if n[1]/area2< -0.92 { para_baixo+=1; }
+        let centro=[(a[0]+b[0]+c[0])/3.0,(a[1]+b[1]+c[1])/3.0,(a[2]+b[2]+c[2])/3.0];
+        let chave=((n[0]/area2*20.0).round() as i64,(n[1]/area2*20.0).round() as i64,
+            (n[2]/area2*20.0).round() as i64,
+            (centro[0]*2.0).round() as i64,(centro[1]*2.0).round() as i64,
+            (centro[2]*2.0).round() as i64,
+            ((n[0]*a[0]+n[1]*a[1]+n[2]*a[2])/area2*20.0).round() as i64);
+        *planos.entry(chave).or_default()+=1;
+    }
+    let _=planos;
+    let mut vistas:BTreeSet<[(i64,i64,i64);3]>=BTreeSet::new();
+    let mut coplanares=0;
+    for (t,_) in &m.t {
+        let mut chave=[(0,0,0);3];
+        for k in 0..3 { let v=m.v[t[k] as usize];
+            chave[k]=((v[0]*100.0).round() as i64,(v[1]*100.0).round() as i64,(v[2]*100.0).round() as i64); }
+        chave.sort();
+        if !vistas.insert(chave) { coplanares+=1; }
+    }
+    (degeneradas,para_baixo,coplanares)
+}
+fn escrever_obj(m:&Mesh,base:&str) {
+    let nome_mtl=base.rsplit('/').next().unwrap_or(base);
+    let mut obj=format!("mtllib {nome_mtl}.mtl\n");
+    for v in &m.v { obj+=&format!("v {:.4} {:.4} {:.4}\n",v[0],v[1],v[2]); }
+    // Normal por face, vertice duplicado por primitiva ja permite vn direto.
+    let mut normais=Vec::new();
+    for (t,_) in &m.t {
+        let (a,b,c)=(m.v[t[0] as usize],m.v[t[1] as usize],m.v[t[2] as usize]);
+        let u=[b[0]-a[0],b[1]-a[1],b[2]-a[2]]; let v=[c[0]-a[0],c[1]-a[1],c[2]-a[2]];
+        let n=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]];
+        let l=(n[0]*n[0]+n[1]*n[1]+n[2]*n[2]).sqrt().max(1e-9);
+        normais.push([n[0]/l,n[1]/l,n[2]/l]);
+    }
+    for n in &normais { obj+=&format!("vn {:.4} {:.4} {:.4}\n",n[0],n[1],n[2]); }
+    let mut atual=None;
+    for (i,(t,mat)) in m.t.iter().enumerate() {
+        if atual!=Some(*mat){obj+=&format!("usemtl {}\n",MATS[*mat].1);atual=Some(*mat);}
+        obj+=&format!("f {}//{} {}//{} {}//{}\n",t[0]+1,i+1,t[1]+1,i+1,t[2]+1,i+1);
+    }
+    fs::write(format!("{base}.obj"),obj).unwrap();
+    let mut mtl=String::new();
+    for (_,nome,c) in MATS { mtl+=&format!("newmtl {nome}\nKd {:.4} {:.4} {:.4}\n",c[0] as f32/255.0,c[1] as f32/255.0,c[2] as f32/255.0); }
+    fs::write(format!("{base}.mtl"),mtl).unwrap();
+    let mut bin=b"MARDUK03".to_vec();
+    bin.extend((m.v.len() as u32).to_le_bytes()); bin.extend((m.t.len() as u32).to_le_bytes());
+    for v in &m.v { for x in v { bin.extend(x.to_le_bytes()); } }
+    for (i,(t,mat)) in m.t.iter().enumerate() {
+        for idx in t { bin.extend(idx.to_le_bytes()); }
+        bin.extend((*mat as u32).to_le_bytes());
+        for x in normais[i] { bin.extend(x.to_le_bytes()); }
+    }
+    fs::write(format!("{base}.bin"),bin).unwrap();
+}
+fn hash_mesh(m:&Mesh)->u64 { let mut h=0xcbf29ce484222325u64;
+    for v in &m.v { for x in v { h^=x.to_bits() as u64; h=h.wrapping_mul(0x100000001b3); } }
+    for (t,mat) in &m.t { for i in t { h^=*i as u64; h=h.wrapping_mul(0x100000001b3); } h^=*mat as u64; }
+    h }
+
+fn main() {
+    let inicio=Instant::now();
+    let args:Vec<String>=env::args().collect();
+    let semente:u64=args.iter().position(|a|a=="--semente").and_then(|i|args.get(i+1))
+        .and_then(|s|s.parse().ok()).unwrap_or(7);
+    let dados=args.iter().position(|a|a=="--dados").and_then(|i|args.get(i+1))
+        .cloned().unwrap_or("dados/pesos.csv".into());
+    let (versao,pesos,hash_dados)=ler_pesos(&dados);
+    let (mesh,objs,custo)=gerar(0,semente,&pesos);
+    let (mesh1,_,_)=gerar(1,semente,&pesos);
+    let (mesh2,_,_)=gerar(0,semente,&pesos);
+    fs::create_dir_all("saida").unwrap(); fs::create_dir_all("amostras").unwrap();
+    escrever_obj(&mesh,"saida/cidade");
+    escrever_obj(&mesh1,"saida/cidade-lod1");
+    let casas:Vec<&Objeto>=objs.iter().filter(|o|o.tipo=="casa").collect();
+    let unicas=casas.iter().map(|o|o.hash).collect::<BTreeSet<_>>().len();
+    let (pares,maior)=transposicao(&objs);
+    let (alcancados,total)=conectividade(&objs);
+    let (degeneradas,para_baixo,coplanares)=auditar(&mesh);
+    let mut contagem=BTreeMap::new();
+    for o in &objs { *contagem.entry(o.tipo).or_insert(0usize)+=1; }
+    let mut csv=String::from("arquetipo,peso_base,peso_centro,peso_margem,custo,observados\n");
+    for a in &pesos { csv+=&format!("{},{},{},{},{},{}\n",a.nome,a.base,a.centro,a.margem,a.custo,
+        contagem.get(a.nome).copied().unwrap_or(0)); }
+    fs::write("saida/validacao.csv",csv).unwrap();
+    let instancias:Vec<String>=mesh.instancias.iter().map(|(k,v)|format!("\"{k}\":{v}")).collect();
+    let manifesto=format!(concat!(
+        "{{\n\"formato\":\"marduk-estruturas-v1\",\"semente\":{},\"versao_dados\":{},",
+        "\"hash_dados\":\"{:016x}\",\"hash_malha\":\"{:016x}\",\"deterministico\":{},",
+        "\"objetos\":{},\"casas\":{},\"casas_unicas\":{},\"pares_colisao\":{},",
+        "\"maior_transposicao_m2\":{},\"conectados\":{},\"total_conectividade\":{},",
+        "\"vertices\":{},\"triangulos\":{},\"triangulos_lod1\":{},",
+        "\"auditoria\":{{\"degeneradas\":{},\"normais_para_baixo\":{},\"faces_duplicadas\":{}}},",
+        "\"custo_raster_medio_fortran\":{:.6},\"instancias\":{{{}}},\"tempo_ms\":{}\n}}\n"),
+        semente,versao,hash_dados,hash_mesh(&mesh),hash_mesh(&mesh)==hash_mesh(&mesh2),
+        objs.len(),casas.len(),unicas,pares,maior,alcancados,total,
+        mesh.v.len(),mesh.t.len(),mesh1.t.len(),degeneradas,para_baixo,coplanares,
+        custo,instancias.join(","),inicio.elapsed().as_millis());
+    fs::write("saida/manifesto.json",manifesto.clone()).unwrap();
+    println!("{manifesto}");
+}

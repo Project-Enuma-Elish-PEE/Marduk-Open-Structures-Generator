@@ -1,0 +1,7 @@
+/target
+/saida
+java/out
+*.class
+*.mod
+*.o
+/.toolchain
