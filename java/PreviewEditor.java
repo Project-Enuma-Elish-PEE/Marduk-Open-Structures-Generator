@@ -13,6 +13,7 @@ public class PreviewEditor {
     static java.util.List<Tri> tris=new ArrayList<>();
 
     static void carregar(Path obj, Path mtl) throws Exception {
+        vertices.clear(); tris.clear();
         Map<String,Color> mats=new HashMap<>(); String atual=null;
         for(String l:Files.readAllLines(mtl)){
             String[] p=l.trim().split("\\s+");
@@ -34,11 +35,25 @@ public class PreviewEditor {
             }
         }
         tris.sort(Comparator.comparingDouble(Tri::profundidade));
+        // Auto-centro pelo bbox: cidade em coordenadas do mundo Enki, com
+        // centro a quilometros da origem, cai no meio da tela igual a local.
+        if(!vertices.isEmpty()){
+            double minx=1e18,maxx=-1e18,miny=1e18,maxy=-1e18,minz=1e18,maxz=-1e18;
+            for(double[] v:vertices){
+                minx=Math.min(minx,v[0]); maxx=Math.max(maxx,v[0]);
+                miny=Math.min(miny,v[1]); maxy=Math.max(maxy,v[1]);
+                minz=Math.min(minz,v[2]); maxz=Math.max(maxz,v[2]);
+            }
+            centroX=(minx+maxx)/2; centroZ=(minz+maxz)/2; centroY=miny;
+            extensaoX=Math.max(1,maxx-minx); extensaoZ=Math.max(1,maxz-minz);
+            extensaoY=Math.max(1,maxy-miny);
+        }
     }
     static double zoom=1.0;
     // Auditoria visual: azimute em graus, centro do mundo, modo costas pinta
     // face com normal virada para longe da camera de magenta.
     static double angulo=0, centroX=0, centroZ=0, centroY=0;
+    static double extensaoX=320, extensaoZ=320, extensaoY=40;
     static boolean modoCostas=false;
     static double[] girar(double[] v){
         double a=Math.toRadians(angulo), c=Math.cos(a), s=Math.sin(a);
@@ -51,7 +66,11 @@ public class PreviewEditor {
         java.util.Arrays.fill(zbuf,-1e18);
         Graphics2D g0=img.createGraphics();
         g0.setColor(new Color(135,205,245)); g0.fillRect(0,0,largura,altura); g0.dispose();
-        double escala=Math.min(largura,altura)/330.0*zoom;
+        // Escala pela extensao real projetada, nao por tamanho fixo: a
+        // cidade inteira cabe na tela em coordenada local ou do mundo.
+        double projLargura=(extensaoX+extensaoZ)*0.866+16;
+        double projAltura=(extensaoX+extensaoZ)*0.5+extensaoY+16;
+        double escala=Math.min(largura/projLargura,altura/projAltura)*zoom;
         for(Tri t:tris){
             double[][] pts=new double[3][3];
             double[] a=girar(vertices.get(t.a)),b=girar(vertices.get(t.b)),c=girar(vertices.get(t.c));
@@ -59,7 +78,7 @@ public class PreviewEditor {
             for(int k=0;k<3;k++){
                 double[] v=vs[k];
                 pts[k][0]=largura/2+(v[0]-v[2])*0.866*escala;
-                pts[k][1]=altura*0.72-((v[0]+v[2])*0.5+v[1]*1.0)*escala;
+                pts[k][1]=altura*0.5+extensaoY*0.5*escala-((v[0]+v[2])*0.5+v[1]*1.0)*escala;
                 pts[k][2]=-v[0]-v[2]+v[1];
             }
             double ux=b[0]-a[0],uy=b[1]-a[1],uz=b[2]-a[2];

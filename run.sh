@@ -1,9 +1,13 @@
 #!/bin/sh
 # Marduk Open Structures Generator: comando unico para rodar.
 #
-#   ./run.sh          compila, gera a cidade e as amostras
-#   ./run.sh preview  o mesmo e abre o preview Java
-#   ./run.sh smoke    compila e gera, sem Java e sem janela
+#   ./run.sh                 compila e abre a interface Java completa
+#   ./run.sh gerar [args]    CLI direta, args do binario (--bin mundo.bin
+#                            --semente 7 --estilo costeiro --nucleos 1/2
+#                            --saida pasta; ./run.sh gerar --help lista)
+#   ./run.sh smoke           compila e gera a cidade local, sem janela
+#   ./run.sh amostras        gera e regenera as amostras em amostras/
+#   ./run.sh preview         preview isometrico legado, sem a interface
 #
 # Detecta Rust, Java 17 ou maior e gfortran, como na Ishtar. Se faltar
 # gfortran, baixa uma toolchain portatil para a pasta do usuario, sem
@@ -15,11 +19,18 @@ set -eu
 RAIZ=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 cd "$RAIZ"
 
-MODO="${1:-gerar}"
+MODO="${1:-interface}"
 case "$MODO" in
-    gerar|preview|smoke) ;;
-    *) echo "uso: ./run.sh [preview|smoke]" >&2; exit 1 ;;
+    interface|gerar|preview|smoke|amostras) ;;
+    -h|--help|help)
+        echo "uso: ./run.sh [interface|gerar [args]|smoke|amostras|preview]"
+        echo "  sem argumento abre a interface Java completa"
+        echo "  gerar passa os args para o binario, ex:"
+        echo "  ./run.sh gerar --bin mundo.bin --semente 7 --estilo costeiro --nucleos 1/2"
+        exit 0 ;;
+    *) echo "uso: ./run.sh [interface|gerar [args]|smoke|amostras|preview]" >&2; exit 1 ;;
 esac
+if [ "$#" -gt 0 ]; then shift; fi
 
 erro() {
     echo "erro: $*" >&2
@@ -33,7 +44,8 @@ if ! command -v cargo >/dev/null 2>&1 && [ -x "$HOME/.cargo/bin/cargo" ]; then
 fi
 command -v cargo >/dev/null 2>&1 || erro "cargo nao encontrado. Instale o Rust com rustup: https://rustup.rs"
 
-# Java 17 ou maior, so para amostras e preview. O smoke nao precisa.
+# Java 17 ou maior, so para interface, amostras e preview. CLI e smoke
+# nao precisam.
 java_ok() {
     JAVA_BIN=""
     JAVAC_BIN=""
@@ -52,8 +64,16 @@ java_ok() {
     esac
     [ "$versao" -ge 17 ]
 }
-if [ "$MODO" != "smoke" ] && ! java_ok; then
-    erro "Java 17 ou maior nao encontrado (java e javac). Instale um JDK 17+ ou aponte JAVA_HOME. Para gerar sem Java: ./run.sh smoke"
+case "$MODO" in
+    interface|amostras|preview)
+        java_ok || erro "Java 17 ou maior nao encontrado (java e javac). Instale um JDK 17+ ou aponte JAVA_HOME. Para gerar sem Java: ./run.sh gerar ou ./run.sh smoke"
+        ;;
+esac
+# Interface sem display morre feio no Swing; avisa limpo no Linux.
+if [ "$MODO" = "interface" ] || [ "$MODO" = "preview" ]; then
+    if [ "$(uname -s)" = "Linux" ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
+        erro "sem display para abrir a janela. Use ./run.sh gerar --bin mundo.bin ou ./run.sh smoke"
+    fi
 fi
 
 # gfortran de verdade: compila e roda um programa minimo.
@@ -136,6 +156,20 @@ esac
 
 echo "compilando o Marduk em release com $GFORTRAN_BIN"
 GFORTRAN="$GFORTRAN_BIN" cargo build --release
+
+if [ "$MODO" = "gerar" ]; then
+    if [ "$#" -eq 0 ]; then
+        exec ./target/release/marduk --semente 7 --dados dados/pesos.csv
+    fi
+    exec ./target/release/marduk "$@"
+fi
+
+if [ "$MODO" = "interface" ]; then
+    mkdir -p java/out
+    "$JAVAC_BIN" -d java/out java/PreviewEditor.java java/Marduk.java
+    exec "$JAVA_BIN" -cp java/out Marduk
+fi
+
 ./target/release/marduk --semente 7 --dados dados/pesos.csv
 
 if [ "$MODO" = "smoke" ]; then
@@ -144,11 +178,22 @@ if [ "$MODO" = "smoke" ]; then
 fi
 
 mkdir -p java/out amostras
-"$JAVAC_BIN" -d java/out java/PreviewEditor.java
+"$JAVAC_BIN" -d java/out java/PreviewEditor.java java/Marduk.java
 "$JAVA_BIN" -cp java/out PreviewEditor saida/cidade.obj saida/cidade.mtl --png amostras/cidade-rust.png
 "$JAVA_BIN" -cp java/out PreviewEditor saida/cidade.obj saida/cidade.mtl --png amostras/centro-zigurate.png 2.6
 "$JAVA_BIN" -cp java/out PreviewEditor saida/cidade-lod1.obj saida/cidade-lod1.mtl --png amostras/cidade-lod1.png
 "$JAVA_BIN" -cp java/out PreviewEditor saida/cidade.obj saida/cidade.mtl --png amostras/cidade-costas.png --costas
+# Amostra com mundo: fixture no formato real do Enki, cidade assentada,
+# mapa com o retangulo da cidade e isometrico em coordenadas do mundo.
+FIXTURE="${TMPDIR:-/tmp}/marduk-mundo-fixture.bin"
+SAIDA_MUNDO="${TMPDIR:-/tmp}/marduk-amostra-mundo"
+./target/release/marduk --fixture-enki "$FIXTURE"
+./target/release/marduk --bin "$FIXTURE" --semente 7 --dados dados/pesos.csv \
+    --saida "$SAIDA_MUNDO" >/dev/null
+"$JAVA_BIN" -cp java/out Marduk --mapa-png "$FIXTURE" \
+    "$SAIDA_MUNDO/manifesto.json" amostras/mapa-mundo.png
+"$JAVA_BIN" -cp java/out Marduk --iso-png "$SAIDA_MUNDO/cidade.obj" \
+    "$SAIDA_MUNDO/cidade.mtl" amostras/cidade-mundo.png
 echo "amostras regeneradas em amostras/"
 
 if [ "$MODO" = "preview" ]; then
