@@ -82,43 +82,44 @@ quebradas.
 
 ## Garantias medidas
 
-Semente 7, 1 nucleo, depois da auditoria visual completa em
-`AUDITORIA.md`:
+Semente 7, 1 nucleo, capital local em escala de cidade de verdade:
+muralha de 416 m de lado, raio de pegada de 320 m, casa continua em
+escala humana, porta de 2,6 m e pe direito de 3,4 m por andar.
 
-- 198 objetos, 148 casas e 148 hashes de casa unicos: nenhuma casa
+- 572 objetos, 439 casas e 439 hashes de casa unicos: nenhuma casa
   repetida, a entropia e por objeto.
-- 18721 pares de colisao conferidos, maior transposicao 0 m2. Sementes
-  1 a 10 e 42 tambem com transposicao 0.
+- 161028 pares de colisao conferidos, maior transposicao 0 m2.
 - Conectividade por BFS no grafo de avenidas, passeio do cais, pontes e
-  portas: 198 de 198 conectados. Canal so atravessa onde tem ponte.
-- 121761 vertices, 63686 triangulos no LOD0 e 41582 no LOD1.
+  portas: 572 de 572 conectados. Canal so atravessa onde tem ponte.
+- 331192 vertices, 175392 triangulos no LOD0 e 125268 no LOD1.
 - Geracao completa com LOD0, LOD1 e prova de determinismo: cerca de
-  0,28 s em 1 nucleo. Hash de malha igual nas duas geracoes.
+  0,75 s em 1 nucleo. Hash de malha igual nas duas geracoes.
 - Auditoria da malha no manifesto: 0 degeneradas, 0 faces duplicadas.
-- Instancias contadas: 2352 ameias, 1106 vaos em arco, 224 colunas com
-  capitel, 30 abobadas, 4 escadarias, 2 cupulas e 3 pontes em arco.
-- Custo raster medio do Fortran: 1,563800.
+- Instancias contadas: 5010 ameias, 3850 vaos em arco, 718 colunas com
+  capitel, 97 abobadas, 4 escadarias, 2 cupulas e 3 pontes em arco.
+- Custo raster medio do Fortran: 1,482656.
+
+Pegada por tipo, raio em metros: capital 320, cidade 264, vila 184,
+aldeia 136 e povoado 104. A quantidade de assentamentos por mundo
+caiu junto para o desempenho nao explodir: mundo de 12000 m tem 19
+assentamentos maiores em vez de 25 pequenininhos, teto de 24.
 
 Assentamentos no mundo fixture de `validar.sh`, grade 513, lado
-4096 m, semente 7:
+4096 m, semente 7, estilo costeiro:
 
-- 9 assentamentos espalhados pelo mundo: 1 capital, 1 cidade, 2 vilas,
-  3 aldeias e 2 povoados, em planicie, costa e montanha. Capital em
-  1352,536, cota base 20,06 m, fracao seca 1,000 na janela dela.
-- Somados: 478 objetos, 362 casas e 362 hashes unicos, transposicao 0,
-  conectados 478 de 478, 0 lotes rejeitados pelo terreno, 143495
-  triangulos no LOD0 e 105224 no LOD1, cerca de 0,64 s de geracao.
-  Vila, aldeia e povoado usam a malha LOD1 nos dois arquivos.
-- OBJ em coordenadas do mundo, bbox x de 228 a 3898 m e z de 376 a
-  3335 m, um grupo `o assentamento_<i>_<tipo>` por assentamento nos
-  dois LODs, capital primeiro.
-- Centro manual da capital em cima do rio da fixture, 2500,2048: 92
-  lotes rejeitados pelo terreno, contados no manifesto, os outros 8
+- 6 assentamentos espalhados pelo mundo: 1 capital, 1 cidade, 1 vila,
+  2 aldeias e 1 povoado. Capital em 2480,3192, cota base 24,3 m,
+  510 objetos e 390 casas so nela.
+- Somados: 1437 objetos, 1086 casas unicas, transposicao 0,
+  conectados 1437 de 1437, 339368 triangulos no LOD0 e 278724 no
+  LOD1, cerca de 1,6 s de geracao.
+- OBJ em coordenadas do mundo, um grupo `o assentamento_<i>_<tipo>`
+  por assentamento nos dois LODs, capital primeiro.
+- Centro manual da capital em cima do rio da fixture, 2500,2048: 130
+  lotes rejeitados pelo terreno, contados no manifesto, os outros
   assentamentos seguem espalhados e as garantias ficam de pe.
-- Num mundo sintetico de 12000 m sao 25 assentamentos e 298153
-  triangulos em cerca de 1,65 s. Mundo de grade 8100 entra amostrado
-  em 1013x1013 por seek de linha, sem carregar o arquivo de cerca de
-  1,5 GB inteiro.
+- Mundo de grade 8100 entra amostrado por seek de linha, sem carregar
+  o arquivo de cerca de 1,5 GB inteiro.
 
 ![Mapa do mundo fixture com os assentamentos](amostras/mapa-mundo.png)
 

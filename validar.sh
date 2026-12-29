@@ -149,6 +149,7 @@ DIST_AGUA=$(grep -o '"distancia_agua_m":[0-9.]*' "$MANIFESTO_MUNDO" | head -n 1 
 [ -n "$DIST_AGUA" ] || falha "capital sem distancia da agua"
 awk -v d="$DIST_AGUA" 'BEGIN { exit !(d <= 900) }' \
     || falha "capital longe da agua: $DIST_AGUA m"
+grep -q '"raio_m":320.000' "$MANIFESTO_MUNDO" || falha "capital sem raio de 320 m"
 grep -q '"corrego_ligado":true' "$MANIFESTO_MUNDO" \
     || falha "nenhum corrego ligado a fonte do Enki"
 if grep -q '^usemtl grama$' "$MUNDO1/cidade.obj"; then
