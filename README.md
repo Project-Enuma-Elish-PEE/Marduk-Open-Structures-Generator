@@ -223,3 +223,21 @@ RNG por objeto e conectividade, esta em `docs/DESENHO.md`.
 ## Licenca
 
 AGPL-3.0, igual a Ishtar e ao EET. Texto completo em `LICENSE`.
+
+## Escala humana, agua perto e sem disco
+
+Casa segue a escala do player, olho a 1,75 m: porta de 2,6 m, pe
+direito de 3,4 m por andar, um andar com 3,8 a 4,6 m de parede e
+dois andares com 7,4 a 8,6 m, janela por andar e faixa na laje.
+Mercado, palacio, torre, muralha e zigurate subiram junto, raio dos
+assentamentos um pouco maior.
+
+Sitio nasce perto de agua: distancia ate rio, lago ou mar do Enki
+entra na nota e na selecao, capital e cidade com corrego do canal
+interno ligado a fonte por Dijkstra na grade amostrada, sem
+atravessar a propria cidade. Manifesto traz `distancia_agua_m`,
+`corrego_m` e `corrego_ligado` por assentamento e `escala_humana`.
+
+Com mundo do Enki nao ha disco de chao proprio sobre o terreno:
+rua, praca, cais e corrego assentam sobre o chao dela, sem disco
+verde claro piscando de longe.

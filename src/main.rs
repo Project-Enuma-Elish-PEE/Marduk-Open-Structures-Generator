@@ -462,20 +462,20 @@ struct Perfil {
 impl Perfil {
     fn por_tipo(tipo: &str) -> Perfil {
         match tipo {
-            "capital" => Perfil { raio: 160.0, trans_inicio: 104.0,
-                trans_fim: 152.0, muralha: true, monumental: true,
+            "capital" => Perfil { raio: 176.0, trans_inicio: 112.0,
+                trans_fim: 168.0, muralha: true, monumental: true,
                 zigurate: true, canal: true, densidade: 1.0 },
-            "cidade" => Perfil { raio: 128.0, trans_inicio: 104.0,
-                trans_fim: 128.0, muralha: true, monumental: true,
+            "cidade" => Perfil { raio: 144.0, trans_inicio: 112.0,
+                trans_fim: 144.0, muralha: true, monumental: true,
                 zigurate: true, canal: true, densidade: 0.68 },
-            "vila" => Perfil { raio: 80.0, trans_inicio: 48.0,
-                trans_fim: 80.0, muralha: false, monumental: false,
+            "vila" => Perfil { raio: 88.0, trans_inicio: 54.0,
+                trans_fim: 88.0, muralha: false, monumental: false,
                 zigurate: true, canal: false, densidade: 0.52 },
-            "aldeia" => Perfil { raio: 56.0, trans_inicio: 34.0,
-                trans_fim: 56.0, muralha: false, monumental: false,
+            "aldeia" => Perfil { raio: 64.0, trans_inicio: 38.0,
+                trans_fim: 64.0, muralha: false, monumental: false,
                 zigurate: false, canal: false, densidade: 0.65 },
-            _ => Perfil { raio: 40.0, trans_inicio: 24.0,
-                trans_fim: 40.0, muralha: false, monumental: false,
+            _ => Perfil { raio: 44.0, trans_inicio: 27.0,
+                trans_fim: 44.0, muralha: false, monumental: false,
                 zigurate: false, canal: false, densidade: 0.85 },
         }
     }
@@ -484,6 +484,11 @@ struct Contexto {
     estilo: Estilo,
     sitio: Option<Sitio>,
     perfil: Perfil,
+    // Corregos do canal interno ate a fonte de agua do Enki, em
+    // coordenadas locais pre-transformacao: polilinhas ligando as
+    // duas pontas do canal a rio, lago ou mar de verdade.
+    corregos: Vec<Vec<(f32, f32)>>,
+    distancia_agua_m: f32,
 }
 impl Contexto {
     fn base(&self) -> f32 {
@@ -757,6 +762,7 @@ struct Candidato {
     cx: f32,
     cz: f32,
     fracao_seca: f64,
+    distancia_agua_m: f32,
     terreno: &'static str,
     orientacao: f32,
 }
@@ -801,6 +807,34 @@ fn candidatos_sitio(info: &MundoInfo, amostra: &Amostra, semente: u64)
         ii[j1 * (sn + 1) + i1] - ii[j0 * (sn + 1) + i1]
             - ii[j1 * (sn + 1) + i0] + ii[j0 * (sn + 1) + i0]
     };
+    // Distancia ate a fonte de agua do Enki (agua sobre o terreno ou
+    // rio forte) por transformada chamfer em duas passadas: cidade
+    // nasce perto de agua, nao onde a nota de planicie mandar.
+    let mut dist_agua = vec![f32::INFINITY; sn * sn];
+    for k in 0..sn * sn {
+        if amostra.agua[k] > amostra.altura[k] + 0.05
+            || amostra.altura[k] < info.mar_m || amostra.rio[k] > 0.30 {
+            dist_agua[k] = 0.0;
+        }
+    }
+    for j in 0..sn { for i in 0..sn {
+        let k = j * sn + i;
+        if i > 0 { dist_agua[k] = dist_agua[k].min(dist_agua[k - 1] + amostra.celula); }
+        if j > 0 { dist_agua[k] = dist_agua[k].min(dist_agua[k - sn] + amostra.celula); }
+        if i > 0 && j > 0 {
+            dist_agua[k] = dist_agua[k].min(dist_agua[k - sn - 1]
+                + amostra.celula * std::f32::consts::SQRT_2);
+        }
+    }}
+    for j in (0..sn).rev() { for i in (0..sn).rev() {
+        let k = j * sn + i;
+        if i + 1 < sn { dist_agua[k] = dist_agua[k].min(dist_agua[k + 1] + amostra.celula); }
+        if j + 1 < sn { dist_agua[k] = dist_agua[k].min(dist_agua[k + sn] + amostra.celula); }
+        if i + 1 < sn && j + 1 < sn {
+            dist_agua[k] = dist_agua[k].min(dist_agua[k + sn + 1]
+                + amostra.celula * std::f32::consts::SQRT_2);
+        }
+    }}
     let r = ((120.0 / amostra.celula).ceil() as usize).max(2);
     let r_agua = ((450.0 / amostra.celula).ceil() as usize).max(r + 1);
     // Margem minima de candidato e a do povoado; tipo maior cobra a sua
@@ -846,6 +880,14 @@ fn candidatos_sitio(info: &MundoInfo, amostra: &Amostra, semente: u64)
                 nota -= (info.mar_m as f64 + 1.5 - media) * 0.8;
             }
             if media > 120.0 { nota -= (media - 120.0) / 60.0; }
+            // Perto de agua manda: bonus ate 300 m, penalidade forte
+            // alem disso. Corrego de cidade maior precisa de fonte.
+            let d_agua = dist_agua[k];
+            if d_agua <= 300.0 {
+                nota += 2.2 * (1.0 - d_agua as f64 / 300.0);
+            } else {
+                nota -= (((d_agua - 300.0) / 120.0) as f64).min(6.0);
+            }
             if (0.005..=0.45).contains(&fracao_agua) {
                 nota += 0.9 * (1.0 - (fracao_agua - 0.12).abs() / 0.45);
             } else if fracao_agua > 0.45 {
@@ -892,6 +934,7 @@ fn candidatos_sitio(info: &MundoInfo, amostra: &Amostra, semente: u64)
                 rng.f() * std::f32::consts::TAU
             };
             candidatos.push(Candidato { nota, cx, cz, fracao_seca,
+                                        distancia_agua_m: d_agua,
                                         terreno, orientacao });
         }
     }
@@ -914,6 +957,7 @@ struct Plano {
     cz: f32,
     raio: f32,
     orientacao: f32,
+    distancia_agua_m: f32,
 }
 fn nome_assentamento(semente: u64, indice: usize, usados: &mut BTreeSet<String>)
     -> String {
@@ -988,14 +1032,17 @@ fn plano_assentamentos(info: &MundoInfo, amostra: &Amostra, semente: u64,
             .unwrap_or(("planicie", 0.0));
         (Plano { nome: String::new(), tipo: "capital", terreno,
                  cx: x, cz: z, raio: Perfil::por_tipo("capital").raio,
-                 orientacao },
+                 orientacao,
+                 distancia_agua_m: perto.map(|c| c.distancia_agua_m)
+                     .unwrap_or(f32::INFINITY) },
          candidatos.iter().collect())
     } else {
         let margem = 166.0f32.min(info.mundo_m / 2.0 - 4.0);
         let mut escolhido = None;
-        for limiar in [0.98, 0.95, 0.90, 0.85, 0.75] {
+        for (limiar, dmax) in [(0.98, 450.0), (0.95, 650.0), (0.90, 900.0),
+                                (0.85, 1400.0), (0.75, f32::INFINITY)] {
             escolhido = candidatos.iter().find(|c| {
-                c.fracao_seca >= limiar
+                c.fracao_seca >= limiar && c.distancia_agua_m <= dmax
                     && c.cx >= margem && c.cz >= margem
                     && c.cx <= info.mundo_m - margem
                     && c.cz <= info.mundo_m - margem
@@ -1011,7 +1058,8 @@ fn plano_assentamentos(info: &MundoInfo, amostra: &Amostra, semente: u64,
                   c.cx, c.cz, c.nota, c.fracao_seca, c.terreno);
         (Plano { nome: String::new(), tipo: "capital", terreno: c.terreno,
                  cx: c.cx, cz: c.cz, raio: Perfil::por_tipo("capital").raio,
-                 orientacao: c.orientacao },
+                 orientacao: c.orientacao,
+                 distancia_agua_m: c.distancia_agua_m },
          candidatos.iter().collect())
     };
     // Demais assentamentos: grade sobre o mundo, melhor candidato de cada
@@ -1021,11 +1069,12 @@ fn plano_assentamentos(info: &MundoInfo, amostra: &Amostra, semente: u64,
     let distancia = |a: (f32, f32), b: (f32, f32)| {
         ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt()
     };
-    let espacamento = (info.mundo_m / 17.0).clamp(150.0, 240.0);
+    let espacamento = (info.mundo_m / 14.0).clamp(260.0, 340.0);
     let mut escolhidos: Vec<&Candidato> = Vec::new();
     let aceita = |c: &Candidato, escolhidos: &[&Candidato],
-                  da_capital: f32, entre: f32, fracao_min: f64| -> bool {
-        c.fracao_seca >= fracao_min
+                  da_capital: f32, entre: f32, fracao_min: f64,
+                  dist_agua_max: f32| -> bool {
+        c.fracao_seca >= fracao_min && c.distancia_agua_m <= dist_agua_max
             && distancia((c.cx, c.cz), (capital.cx, capital.cz)) >= da_capital
             && escolhidos.iter().all(|o| {
                 distancia((c.cx, c.cz), (o.cx, o.cz)) >= entre
@@ -1051,7 +1100,7 @@ fn plano_assentamentos(info: &MundoInfo, amostra: &Amostra, semente: u64,
                 for c in resto.iter().filter(|c| {
                     (c.cx / celula_grade) as usize == gi
                         && (c.cz / celula_grade) as usize == gj
-                        && aceita(c, &escolhidos, 340.0, espacamento, 0.75)
+                        && aceita(c, &escolhidos, 380.0, espacamento, 0.75, 800.0)
                 }) {
                     examinados += 1;
                     if examinados > 40 {
@@ -1064,7 +1113,7 @@ fn plano_assentamentos(info: &MundoInfo, amostra: &Amostra, semente: u64,
                               f32::min) as f64;
                     let terreno_novo = c.terreno != capital.terreno
                         && escolhidos.iter().all(|o| o.terreno != c.terreno);
-                    let pontuacao = longe + c.nota * 30.0
+                    let pontuacao = longe * 1.6 + c.nota * 18.0
                         + if terreno_novo { 150.0 } else { 0.0 };
                     if melhor.map(|(p, _, _)| pontuacao > p).unwrap_or(true) {
                         melhor = Some((pontuacao, (gi, gj), c));
@@ -1078,8 +1127,9 @@ fn plano_assentamentos(info: &MundoInfo, amostra: &Amostra, semente: u64,
         celulas_usadas.insert(celula);
         escolhidos.push(c);
     }
-    for (da_capital, entre, fracao_min) in
-        [(340.0, espacamento, 0.75), (300.0, 190.0, 0.70), (262.0, 150.0, 0.65)] {
+    for (da_capital, entre, fracao_min, dmax) in
+        [(380.0, espacamento, 0.75, 800.0), (340.0, 240.0, 0.70, 1300.0),
+         (300.0, 200.0, 0.65, f32::INFINITY)] {
         if escolhidos.len() + 1 >= alvo {
             break;
         }
@@ -1087,7 +1137,7 @@ fn plano_assentamentos(info: &MundoInfo, amostra: &Amostra, semente: u64,
             if escolhidos.len() + 1 >= alvo {
                 break;
             }
-            if aceita(c, &escolhidos, da_capital, entre, fracao_min) {
+            if aceita(c, &escolhidos, da_capital, entre, fracao_min, dmax) {
                 escolhidos.push(c);
             }
         }
@@ -1106,7 +1156,8 @@ fn plano_assentamentos(info: &MundoInfo, amostra: &Amostra, semente: u64,
         planos.push(Plano { nome: String::new(), tipo, terreno: c.terreno,
                             cx: c.cx, cz: c.cz,
                             raio: Perfil::por_tipo(tipo).raio,
-                            orientacao: c.orientacao });
+                            orientacao: c.orientacao,
+                            distancia_agua_m: c.distancia_agua_m });
     }
     // Margem e espacamento final com o raio de verdade de cada tipo:
     // rebaixa quem nao cabe, descarta povoado que ainda conflita. A
@@ -1169,6 +1220,129 @@ fn montar_sitio(path: &Path, info: &std::rc::Rc<MundoInfo>,
     let cota = mediana.max(info.mar_m + 1.2);
     Ok(Sitio { centro_x: plano.cx, centro_z: plano.cz, cota,
                mundo: info.clone(), amostra: amostra.clone(), retalho })
+}
+
+
+// Caminho do corrego ate a fonte do Enki: Dijkstra na grade amostrada
+// do fim do canal ate agua de verdade (agua sobre o terreno, mar ou
+// rio forte), custo por distancia, subida e rio atravessado. Devolve
+// polilinha em coordenadas do mundo, simplificada, ou vazio se a
+// fonte esta longe demais para um corrego honesto.
+fn caminho_agua(info: &MundoInfo, amostra: &Amostra,
+                inicio: (f32, f32), plano: &Plano) -> Vec<(f32, f32)> {
+    let sn = amostra.sn;
+    let cel = amostra.celula;
+    let fonte = |k: usize| amostra.agua[k] > amostra.altura[k] + 0.05
+        || amostra.altura[k] < info.mar_m || amostra.rio[k] > 0.30;
+    let si = ((inicio.0 / cel).round() as i64).clamp(0, sn as i64 - 1) as usize;
+    let sj = ((inicio.1 / cel).round() as i64).clamp(0, sn as i64 - 1) as usize;
+    let origem = sj * sn + si;
+    if fonte(origem) {
+        return vec![inicio];
+    }
+    let limite = 1600.0f32;
+    let mut custo = vec![f32::INFINITY; sn * sn];
+    let mut pai = vec![usize::MAX; sn * sn];
+    custo[origem] = 0.0;
+    // Fila de prioridade simples por varredura de baldes de custo:
+    // grade amostrada e pequena e o raio e limitado.
+    let mut fila: Vec<usize> = vec![origem];
+    let mut destino = usize::MAX;
+    while let Some(pos) = (0..fila.len())
+        .min_by(|&a, &b| custo[fila[a]].partial_cmp(&custo[fila[b]])
+            .unwrap_or(std::cmp::Ordering::Equal)) {
+        let k = fila.swap_remove(pos);
+        if fonte(k) {
+            destino = k;
+            break;
+        }
+        if custo[k] > limite {
+            continue;
+        }
+        let (i, j) = (k % sn, k / sn);
+        for (di, dj) in [(1i64, 0i64), (-1, 0), (0, 1), (0, -1),
+                         (1, 1), (1, -1), (-1, 1), (-1, -1)] {
+            let (ni, nj) = (i as i64 + di, j as i64 + dj);
+            if ni < 0 || nj < 0 || ni >= sn as i64 || nj >= sn as i64 {
+                continue;
+            }
+            let nk = nj as usize * sn + ni as usize;
+            let passo = cel * if di != 0 && dj != 0 {
+                std::f32::consts::SQRT_2
+            } else { 1.0 };
+            let subida = (amostra.altura[nk] - amostra.altura[k]).max(0.0);
+            // Nao atravessa a propria cidade para achar o rio do
+            // outro lado: dentro do raio o custo explode, o corrego
+            // sai para fora e contorna.
+            let (wx, wz) = ((nk % sn) as f32 * cel,
+                            (nk / sn) as f32 * cel);
+            let dentro = (wx - plano.cx).hypot(wz - plano.cz)
+                < plano.raio + 16.0;
+            let novo = custo[k] + passo * (1.0 + subida * 0.35)
+                + amostra.rio[nk] * 6.0
+                + if dentro { 60.0 } else { 0.0 };
+            if novo < custo[nk] && novo <= limite {
+                custo[nk] = novo;
+                pai[nk] = k;
+                fila.push(nk);
+            }
+        }
+    }
+    if destino == usize::MAX {
+        return Vec::new();
+    }
+    let mut caminho = vec![destino];
+    let mut k = destino;
+    while k != origem {
+        k = pai[k];
+        if k == usize::MAX {
+            return Vec::new();
+        }
+        caminho.push(k);
+    }
+    caminho.reverse();
+    let mut pontos: Vec<(f32, f32)> = vec![inicio];
+    for (n, &k) in caminho.iter().enumerate() {
+        let pt = ((k % sn) as f32 * cel, (k / sn) as f32 * cel);
+        let ultimo = *pontos.last().unwrap();
+        if n + 1 == caminho.len()
+            || (pt.0 - ultimo.0).hypot(pt.1 - ultimo.1) >= 28.0 {
+            pontos.push(pt);
+        }
+    }
+    pontos
+}
+// Corregos de um assentamento com canal: das duas pontas do canal
+// interno ate a fonte do Enki, convertidos para coordenadas locais
+// pre-transformacao invertendo escala e rotacao da forma.
+fn corregos_do_plano(info: &MundoInfo, amostra: &Amostra, plano: &Plano,
+                     forma: (f32, f32, f32, f32)) -> Vec<Vec<(f32, f32)>> {
+    if !Perfil::por_tipo(plano.tipo).canal {
+        return Vec::new();
+    }
+    let (sx, sz, rot, _) = forma;
+    let (cos, sin) = (rot.cos(), rot.sin());
+    let para_mundo = |x: f32, z: f32| {
+        let (x, z) = (x * sx, z * sz);
+        (plano.cx + cos * x - sin * z, plano.cz + sin * x + cos * z)
+    };
+    let para_local = |wx: f32, wz: f32| {
+        let (dx, dz) = (wx - plano.cx, wz - plano.cz);
+        ((cos * dx + sin * dz) / sx, (-sin * dx + cos * dz) / sz)
+    };
+    let mut saida = Vec::new();
+    for ponta in [-128.0f32, 128.0] {
+        let inicio_mundo = para_mundo(ponta, CANAL_Z);
+        let caminho = caminho_agua(info, amostra, inicio_mundo, plano);
+        if caminho.len() >= 2 {
+            let mut local: Vec<(f32, f32)> = vec![(ponta, CANAL_Z)];
+            for pt in caminho.into_iter().skip(1) {
+                local.push(para_local(pt.0, pt.1));
+            }
+            saida.push(local);
+        }
+    }
+    saida
 }
 
 // Forma do assentamento pelo terreno: costa, rio e vale alongam ao longo
@@ -1343,7 +1517,11 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto,
     // Chao sem xadrez: grama com mancha de areia esparsa e deterministica.
     // Com sitio, o chao vai ate 160 m e a transicao da plataforma entrega
     // o terreno real do Enki; quad sob a agua vira agua, margem vira areia.
-    let celulas=(ext*2.0/8.0) as i32;
+    // Com sitio do Enki nao ha disco de chao proprio: o terreno dela
+    // e o chao, e quad de grama por cima virava disco verde claro
+    // piscando de longe por briga de profundidade. Chao desenhado so
+    // na cidade local sem mundo, onde nao ha terreno embaixo.
+    let celulas=if ctx.sitio.is_some(){0}else{(ext*2.0/8.0) as i32};
     for j in 0..celulas { for i in 0..celulas {
         let x=-ext+i as f32*8.0; let z=-ext+j as f32*8.0;
         if perfil.canal && (z+4.0-CANAL_Z).abs()<8.0 && x.abs()<132.0 { continue; }
@@ -1374,10 +1552,44 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto,
             let z=CANAL_Z+lado;
             frustum(&mut m,tr(x+4.0,z,base-0.7),8.05,1.4,0.0,0.82,0.12,Mat::Pedra);
         }
-        m.quad([x,base-0.05,CANAL_Z-8.2],[x+8.0,base-0.05,CANAL_Z-8.2],
-               [x+8.0,base-0.05,CANAL_Z-6.6],[x,base-0.05,CANAL_Z-6.6],Mat::Grama);
-        m.quad([x,base-0.05,CANAL_Z+6.6],[x+8.0,base-0.05,CANAL_Z+6.6],
-               [x+8.0,base-0.05,CANAL_Z+8.2],[x,base-0.05,CANAL_Z+8.2],Mat::Grama);
+        m.quad([x,base+0.10,CANAL_Z-8.2],[x+8.0,base+0.10,CANAL_Z-8.2],
+               [x+8.0,base+0.10,CANAL_Z-6.6],[x,base+0.10,CANAL_Z-6.6],Mat::Pedra);
+        m.quad([x,base+0.10,CANAL_Z+6.6],[x+8.0,base+0.10,CANAL_Z+6.6],
+               [x+8.0,base+0.10,CANAL_Z+8.2],[x,base+0.10,CANAL_Z+8.2],Mat::Pedra);
+    }
+    // Corrego ate a fonte do Enki: leito de pedra, agua por cima e
+    // margem de areia seguindo o terreno real, descendo do canal ate
+    // rio, lago ou mar. Sem fonte alcancavel, nao nasce corrego falso.
+    for caminho in &ctx.corregos {
+        for trecho in caminho.windows(2) {
+            let (x0,z0)=trecho[0]; let (x1,z1)=trecho[1];
+            let comp=(x1-x0).hypot(z1-z0);
+            if comp<1.0 { continue; }
+            let passos=(comp/10.0).ceil() as i32;
+            let (dx,dz)=((x1-x0)/comp,(z1-z0)/comp);
+            let (px,pz)=(-dz,dx);
+            for i in 0..passos {
+                let t0=i as f32/passos as f32; let t1=(i+1) as f32/passos as f32;
+                let (ax,az)=(x0+(x1-x0)*t0,z0+(z1-z0)*t0);
+                let (bx,bz)=(x0+(x1-x0)*t1,z0+(z1-z0)*t1);
+                // Largura afina longe da cidade; altura segue o chao
+                // real com leito escavado e agua um palmo acima dele.
+                let largura=|x:f32,z:f32| {
+                    let d=(x*x+z*z).sqrt();
+                    (5.2-(d-128.0).max(0.0)*0.004).clamp(2.2,5.2)
+                };
+                let y=|x:f32,z:f32| altura_chao(x,z,ctx);
+                for (meia,dy,mat) in [(1.45f32,-0.55f32,Mat::Areia),
+                                      (1.0,-0.38,Mat::Pedra),
+                                      (0.72,-0.16,Mat::Agua)] {
+                    let (wa,wb)=(largura(ax,az)*meia,largura(bx,bz)*meia);
+                    m.quad([ax-px*wa,y(ax-px*wa,az-pz*wa)+dy,az-pz*wa],
+                           [bx-px*wb,y(bx-px*wb,bz-pz*wb)+dy,bz-pz*wb],
+                           [bx+px*wb,y(bx+px*wb,bz+pz*wb)+dy,bz+pz*wb],
+                           [ax+px*wa,y(ax+px*wa,az+pz*wa)+dy,az+pz*wa],mat);
+                }
+            }
+        }
     }
     // Ruas: avenidas a cada 24 m, sem avenida dentro do canal. Passeio do
     // cais dos dois lados e estrada saindo pelos quatro portoes.
@@ -1388,29 +1600,29 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto,
         let sul=if c==0.0{-ext}else{-limite};
         let norte=if c==0.0{ext}else{limite};
         if perfil.canal {
-            faixa_rua_y(&mut m,c,sul,c,if ponte{CANAL_Z-12.5}else{CANAL_Z-7.0},5.5,Mat::Areia,0.05,ctx);
-            faixa_rua_y(&mut m,c,if ponte{CANAL_Z+12.5}else{CANAL_Z+7.0},c,norte,5.5,Mat::Areia,0.05,ctx);
+            faixa_rua_y(&mut m,c,sul,c,if ponte{CANAL_Z-12.5}else{CANAL_Z-7.0},5.5,Mat::Areia,0.14,ctx);
+            faixa_rua_y(&mut m,c,if ponte{CANAL_Z+12.5}else{CANAL_Z+7.0},c,norte,5.5,Mat::Areia,0.14,ctx);
         } else {
-            faixa_rua_y(&mut m,c,sul,c,norte,5.5,Mat::Areia,0.05,ctx);
+            faixa_rua_y(&mut m,c,sul,c,norte,5.5,Mat::Areia,0.14,ctx);
         }
         if (c-CANAL_Z).abs()>1.0 || !perfil.canal {
             let oeste=if c==0.0{-ext}else{-limite};
             let leste=if c==0.0{ext}else{limite};
-            faixa_rua_y(&mut m,oeste,c,leste,c,5.5,Mat::Areia,0.035,ctx);
+            faixa_rua_y(&mut m,oeste,c,leste,c,5.5,Mat::Areia,0.11,ctx);
         }
     }
     if perfil.canal {
-        faixa_rua_y(&mut m,-104.0,CANAL_Z-10.5,104.0,CANAL_Z-10.5,6.0,Mat::Pedra,0.065,ctx);
-        faixa_rua_y(&mut m,-104.0,CANAL_Z+12.0,104.0,CANAL_Z+12.0,6.0,Mat::Pedra,0.065,ctx);
+        faixa_rua_y(&mut m,-104.0,CANAL_Z-10.5,104.0,CANAL_Z-10.5,6.0,Mat::Pedra,0.18,ctx);
+        faixa_rua_y(&mut m,-104.0,CANAL_Z+12.0,104.0,CANAL_Z+12.0,6.0,Mat::Pedra,0.18,ctx);
     }
     // Praca do zigurate, ou pracinha do assentamento menor, e adro do
     // palacio onde ha palacio.
     let praca=if perfil.zigurate{29.0}else{perfil.raio*0.32};
-    m.quad([-praca,base+0.015,-praca],[praca,base+0.015,-praca],
-           [praca,base+0.015,praca],[-praca,base+0.015,praca],Mat::Pedra);
+    m.quad([-praca,base+0.16,-praca],[praca,base+0.16,-praca],
+           [praca,base+0.16,praca],[-praca,base+0.16,praca],Mat::Pedra);
     if perfil.monumental {
-        m.quad([-74.0,base+0.015,-74.0],[-46.0,base+0.015,-74.0],
-               [-46.0,base+0.015,-46.0],[-74.0,base+0.015,-46.0],Mat::Pedra);
+        m.quad([-74.0,base+0.16,-74.0],[-46.0,base+0.16,-74.0],
+               [-46.0,base+0.16,-46.0],[-74.0,base+0.16,-46.0],Mat::Pedra);
     }
     let mut hashes=hashes_iniciais.clone();
     let mut id=0u64;
@@ -1419,7 +1631,7 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto,
                   id:&mut u64,rejeitados:&mut usize,cx:f32,cz:f32,rot:u8| {
         *id+=1;
         let dist_centro=(cx*cx+cz*cz).sqrt();
-        let exclusao=if perfil.zigurate{31.0}else{perfil.raio*0.34};
+        let exclusao=if perfil.zigurate{34.0}else{perfil.raio*0.34};
         if dist_centro<exclusao { return; }
         if perfil.monumental
             && ((cx+60.0).powi(2)+(cz+60.0).powi(2)).sqrt()<19.0 { return; }
@@ -1478,8 +1690,8 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto,
     };
     for gz in -4..4 { for gx in -4..4 {
         for sub in 0..4 {
-            let cx=gx as f32*24.0+12.0+if sub%2==0{-5.5}else{5.5};
-            let cz=gz as f32*24.0+12.0+if sub<2{-5.5}else{5.5};
+            let cx=gx as f32*24.0+12.0+if sub%2==0{-6.0}else{6.0};
+            let cz=gz as f32*24.0+12.0+if sub<2{-6.0}else{6.0};
             if perfil.canal && (cz-CANAL_Z).abs()<13.0 { continue; }
             // Frente para a avenida mais proxima, alternando eixo por quadra.
             let rot=if cz>84.0 {2} else if (gx+gz+sub)%2==0 {
@@ -1517,14 +1729,24 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto,
     }
     // Recorte circular do assentamento menor que a capital: chao e rua
     // param no raio da pegada, sem canto quadrado sobrando no terreno.
-    if ctx.sitio.is_some() && perfil.raio<160.0 {
+    if ctx.sitio.is_some() && perfil.raio<176.0 {
+        // Recorte circular sem cortar o corrego que sai da cidade
+        // ate a fonte: face perto da polilinha fica.
         let limite=perfil.raio+2.0;
+        let perto_corrego=|cx:f32,cz:f32| ctx.corregos.iter().any(|c|
+            c.windows(2).any(|w| {
+                let (ax,az)=w[0]; let (bx,bz)=w[1];
+                let (vx,vz)=(bx-ax,bz-az);
+                let t=(((cx-ax)*vx+(cz-az)*vz)/(vx*vx+vz*vz).max(1.0))
+                    .clamp(0.0,1.0);
+                (cx-(ax+vx*t)).hypot(cz-(az+vz*t))<14.0
+            }));
         m.t.retain(|(t,_)| {
             let cx=(m.v[t[0] as usize][0]+m.v[t[1] as usize][0]
                 +m.v[t[2] as usize][0])/3.0;
             let cz=(m.v[t[0] as usize][2]+m.v[t[1] as usize][2]
                 +m.v[t[2] as usize][2])/3.0;
-            cx*cx+cz*cz<=limite*limite
+            cx*cx+cz*cz<=limite*limite || perto_corrego(cx,cz)
         });
     }
     Geracao{mesh:m,objs,custo_medio,lotes_rejeitados_terreno,hashes}
@@ -1534,7 +1756,13 @@ fn casa(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8,hashes:&mut BTreeSet<u64>,estilo:&Es
     let mut sal=0u64;
     loop {
         let mut q=Rng(splitmix(r.next()^sal));
-        let w=q.faixa(6.0,9.4); let d=q.faixa(6.0,9.4); let h=q.faixa(3.2,7.2);
+        // Escala humana do player (olho a 1,75 m): pe direito de
+        // 3,4 m por andar. Um andar tem 3,8 a 4,6 m de parede, dois
+        // andares tem 7,4 a 8,6 m, nunca casa de dois andares com
+        // tamanho teorico de um.
+        let w=q.faixa(7.2,10.2); let d=q.faixa(7.2,9.2);
+        let andares=if q.f()<0.45{2}else{1};
+        let h=if andares==2{q.faixa(7.4,8.6)}else{q.faixa(3.8,4.6)};
         // Mesopotamico mantem o sorteio historico; os outros estilos pesam
         // o telhado de verdade, deserto plano, costeiro quatro aguas.
         let telhado=if estilo.nome=="mesopotamico" { q.inteiro(0,2) } else {
@@ -1550,12 +1778,14 @@ fn casa(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8,hashes:&mut BTreeSet<u64>,estilo:&Es
         let faixa_azul=q.f()<estilo.faixa;
         let janelas=q.inteiro(1,4); let anexo=q.f()<0.45; let portico=!anexo&&q.f()<0.4;
         let hash=splitmix(((w*100.0) as u64)<<42 ^ ((d*100.0) as u64)<<21
-            ^ ((h*100.0) as u64) ^ ((telhado as u64)<<8) ^ sal);
+            ^ ((h*100.0) as u64) ^ ((telhado as u64)<<8)
+            ^ ((andares as u64)<<16) ^ sal);
         if !hashes.insert(hash) { sal+=1; continue; }
         let parede=if q.f()<1.0-estilo.parede2{Mat::Parede}else{Mat::Parede2};
         frustum(m,tr,w,d,0.0,h,0.28,parede);
-        if faixa_azul {
-            let y=h*0.62; let recuo=0.28*(y/h);
+        if faixa_azul || andares==2 {
+            let y=if andares==2{h*0.5}else{h*0.62};
+            let recuo=0.28*(y/h);
             faixa(m,tr,w-2.0*recuo+0.3,d-2.0*recuo+0.3,y,y+0.42,Mat::Azul);
         }
         match telhado {
@@ -1566,30 +1796,34 @@ fn casa(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8,hashes:&mut BTreeSet<u64>,estilo:&Es
         // Porta e janelas na frente, seguindo a inclinacao da parede.
         let porta_x=q.faixa(-w/4.0,w/4.0);
         let z_parede=|y:f32| d/2.0-0.28*(y/h)+0.03;
-        arco_vao(m,tr,porta_x,z_parede(0.0),z_parede(2.35),1.15,2.35,Mat::Madeira);
+        arco_vao(m,tr,porta_x,z_parede(0.0),z_parede(2.6),1.35,2.6,Mat::Madeira);
         for i in 0..janelas {
             let mut x=-w/2.0+(i as f32+0.5)*w/janelas as f32;
             if (x-porta_x).abs()<1.15 { x+=if x<porta_x{-1.3}else{1.3}; }
             x=x.clamp(-w/2.0+0.6,w/2.0-0.6);
-            let y=h*0.52;
-            janela(m,tr,x,y,z_parede(y),z_parede(y+1.05),0.72,1.05);
-            if h>5.6 { janela(m,tr,x,h*0.78,z_parede(h*0.78),z_parede(h*0.78+0.9),0.62,0.9); }
+            let y=1.55;
+            janela(m,tr,x,y,z_parede(y),z_parede(y+1.25),0.85,1.25);
+            if andares==2 {
+                let y2=h*0.5+1.45;
+                janela(m,tr,x,y2,z_parede(y2),z_parede(y2+1.15),0.8,1.15);
+            }
         }
         for lado in [1u8,3] {
-            let y=h*0.55;
-            janela(m,tr.girar(lado),0.0,y,w/2.0-0.28*(y/h)+0.03,
-                   w/2.0-0.28*((y+0.95)/h)+0.03,0.62,0.95);
+            for y in if andares==2{vec![1.6,h*0.5+1.5]}else{vec![1.6]} {
+                janela(m,tr.girar(lado),0.0,y,w/2.0-0.28*(y/h)+0.03,
+                       w/2.0-0.28*((y+1.1)/h)+0.03,0.75,1.1);
+            }
         }
         let mut largura_total=w+0.7;
         if anexo {
-            let aw=w*0.42; let ax=w/2.0-aw/2.0+0.55;
+            let aw=w*0.42; let ax=w/2.0-aw/2.0-0.2;
             let at=tr.mover(ax,0.0,-0.4);
             frustum(m,at,aw,d*0.62,0.0,h*0.52,0.15,Mat::Parede2);
             prisma_telhado(m,at,aw+0.3,d*0.62+0.3,h*0.52,0.8,Mat::Telhado);
-            largura_total=(ax+aw/2.0+0.2)*2.0;
+            largura_total=w+0.7;
         }
         if portico {
-            let pz=d/2.0+1.15; let ph=h*0.66;
+            let pz=d/2.0+1.0; let ph=h*0.66;
             for px in [-w*0.28,w*0.28] {
                 coluna(m,tr.mover(px,0.0,pz),0.0,0.0,ph,0.22,lod,true);
             }
@@ -1599,17 +1833,17 @@ fn casa(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8,hashes:&mut BTreeSet<u64>,estilo:&Es
             m.quad(tr.p(w*0.38,ph+0.56,d/2.0-0.1),tr.p(-w*0.38,ph+0.56,d/2.0-0.1),
                    tr.p(-w*0.38,ph+0.26,pz+0.3),tr.p(w*0.38,ph+0.26,pz+0.3),Mat::Tecido);
         }
-        let frente=if portico{d/2.0+1.45}else{d/2.0+0.35};
-        return (largura_total.max(9.6), frente+d/2.0+0.35, hash, (frente-d/2.0-0.35)/2.0);
+        let frente=if portico{d/2.0+1.3}else{d/2.0+0.35};
+        return (largura_total.max(10.8), frente+d/2.0+0.35, hash, (frente-d/2.0-0.35)/2.0);
     }
 }
 fn mercado(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8)->(f32,f32,u64,f32) {
-    let w=r.faixa(8.2,9.2); let d=r.faixa(7.2,8.4); let h=r.faixa(3.4,4.6);
+    let w=r.faixa(9.4,10.3); let d=r.faixa(7.8,8.4); let h=r.faixa(4.4,5.8);
     frustum(m,tr,w,d,0.0,h*0.55,0.2,Mat::Parede2);
     // Cornija onde a abobada assenta, sem borda flutuando fora da parede.
     frustum(m,tr,w+0.35,d+0.35,h*0.55-0.3,h*0.55,0.05,Mat::Pedra);
     abobada(m,tr,w+0.3,d+0.3,h*0.55,Mat::Tijolo,lod);
-    let pz=d/2.0+0.85;
+    let pz=d/2.0+0.55;
     for i in 0..4 { let x=-w/2.0+(i as f32+0.5)*w/4.0;
         coluna(m,tr.mover(x,0.0,pz),0.0,0.0,h,0.24,lod,true);
         arco_vao(m,tr,x,d/2.0+0.03,d/2.0-0.15,1.25,2.0,Mat::Escuro); }
@@ -1625,10 +1859,10 @@ fn mercado(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8)->(f32,f32,u64,f32) {
         for px in [-0.8,0.8] { cilindro(m,tr,bx+px,pz+0.72,0.06,0.06,0.9,2.1,6,Mat::Madeira,false); }
         prisma_telhado(m,tr.mover(bx,0.0,pz+0.72),2.3,1.4,2.1,0.45,Mat::Tecido);
     }
-    (9.6,d+2.3,splitmix((w*1000.0) as u64 ^ (d*100.0) as u64),1.0)
+    (10.8,d+2.0,splitmix((w*1000.0) as u64 ^ (d*100.0) as u64),0.7)
 }
 fn ruina(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8)->(f32,f32,u64,f32) {
-    let w=r.faixa(6.5,9.2); let d=r.faixa(6.5,9.2);
+    let w=r.faixa(7.4,10.2); let d=r.faixa(7.4,10.2);
     // Podio baixo, parede de fundo quebrada em trechos e colunas na frente.
     frustum(m,tr,w,d,0.0,0.55,0.35,Mat::Pedra);
     for i in 0..3 { let x=-w/3.0+i as f32*w/3.0;
@@ -1640,11 +1874,11 @@ fn ruina(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8)->(f32,f32,u64,f32) {
     cilindro_deitado(m,tr.mover(0.6,0.9,-0.6),3.0,0.32,Mat::Pedra);
     for _i in 0..4 { let x=r.faixa(-w/2.0+1.0,w/2.0-1.0); let z=r.faixa(-d/2.0+1.6,d/2.0-1.8);
         cone(m,tr,x,z,r.faixa(0.5,0.95),0.55,r.faixa(1.0,1.6),7,Mat::Pedra); }
-    (9.6,9.6,splitmix((w*777.0) as u64 ^ (d*131.0) as u64),0.0)
+    (10.8,10.8,splitmix((w*777.0) as u64 ^ (d*131.0) as u64),0.0)
 }
 fn zigurate(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8)->(f32,f32,u64,f32) {
-    let base=r.faixa(30.0,34.0); let andares=r.inteiro(4,6);
-    let altura_andar=r.faixa(3.0,3.8); let mut largura=base; let mut y=0.0;
+    let base=r.faixa(34.0,37.0); let andares=r.inteiro(4,6);
+    let altura_andar=r.faixa(3.9,4.7); let mut largura=base; let mut y=0.0;
     let mut topo_largura=base;
     for i in 0..andares {
         let recuo=if i==0{1.1}else{1.7};
@@ -1667,10 +1901,10 @@ fn zigurate(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8)->(f32,f32,u64,f32) {
         let t=tr.girar(dir).mover(0.0,y,0.0);
         arco_vao(m,t,0.0,sw/2.0+0.03,sw/2.0-0.22,1.7,3.0,Mat::Ouro);
     }
-    (base+13.0,base+13.0,splitmix((base*100.0) as u64 ^ andares as u64),0.0)
+    (base+12.0,base+12.0,splitmix((base*100.0) as u64 ^ andares as u64),0.0)
 }
 fn palacio(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8)->(f32,f32,u64,f32) {
-    let w=r.faixa(17.0,20.0); let d=r.faixa(14.0,17.0); let h=r.faixa(7.0,9.5);
+    let w=r.faixa(19.0,22.0); let d=r.faixa(16.0,19.0); let h=r.faixa(8.4,11.0);
     frustum(m,tr,w,d,0.0,h,0.55,Mat::Parede);
     let yf=h*0.66; let recuo=0.55*(yf/h);
     faixa(m,tr,w-2.0*recuo+0.34,d-2.0*recuo+0.34,yf,yf+0.55,Mat::Azul);
@@ -1688,7 +1922,7 @@ fn palacio(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8)->(f32,f32,u64,f32) {
     (w+2.0,d+1.85,splitmix((w*100.0) as u64 ^ (d*37.0) as u64),0.52)
 }
 fn torre(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8)->(f32,f32,u64,f32) {
-    let h=r.faixa(12.0,18.0); let raio=r.faixa(2.4,3.2);
+    let h=r.faixa(14.0,21.0); let raio=r.faixa(2.8,3.7);
     let seg=if lod==0{14}else{9};
     cilindro(m,tr,0.0,0.0,raio,raio*0.78,0.0,h,seg,Mat::Tijolo,false);
     // Anel encostado no raio real da torre naquela altura.
@@ -1718,8 +1952,8 @@ fn muralha(m:&mut Mesh,fundacao:&dyn Fn(f32,f32)->f32,lod:u8,base:f32) {
                 let (x,z,w,d)=match lado{0=>(c,-104.0,comprimento,3.0),1=>(c,104.0,comprimento,3.0),
                     2=>(-104.0,c,3.0,comprimento),_=>(104.0,c,3.0,comprimento)};
                 let t=tr(x,z,fundacao(x,z));
-                frustum(m,t,w,d,0.0,7.3,0.65,Mat::Tijolo);
-                ameias(m,t,w-1.3,d-1.3,7.3,Mat::Parede2,lod,0.0);
+                frustum(m,t,w,d,0.0,8.6,0.65,Mat::Tijolo);
+                ameias(m,t,w-1.3,d-1.3,8.6,Mat::Parede2,lod,0.0);
             }
             inicio=fim;
         }
@@ -2165,6 +2399,9 @@ fn executar() -> Result<(), String> {
         raio: f32,
         objetos: usize,
         casas: usize,
+        distancia_agua_m: f32,
+        corrego_m: f32,
+        corrego_ligado: bool,
     }
     let mut mesh = Mesh::default();
     let mut mesh_lod1 = Mesh::default();
@@ -2239,6 +2476,11 @@ fn executar() -> Result<(), String> {
             nome: plano.nome.clone(), tipo: plano.tipo,
             terreno: plano.terreno, cx: plano.cx, cz: plano.cz,
             cota, raio: plano.raio, objetos: principal.objs.len(), casas,
+            distancia_agua_m: ctx.distancia_agua_m,
+            corrego_m: 0.0f32 + ctx.corregos.iter().map(|c| c.windows(2)
+                .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
+                .sum::<f32>()).sum::<f32>(),
+            corrego_ligado: !ctx.corregos.is_empty(),
         });
         transformar(&mut principal.mesh, plano, cota, forma);
         transformar(&mut lod1.mesh, plano, cota, forma);
@@ -2261,10 +2503,15 @@ fn executar() -> Result<(), String> {
             let mut ctx_capital: Option<Contexto> = None;
             for (i, plano) in planos.iter().enumerate() {
                 let sitio = montar_sitio(path, &info, &amostra, plano)?;
+                let forma_ctx = forma_assentamento(plano, op.semente, i);
+                let corregos = corregos_do_plano(&info, &amostra, plano,
+                                                 forma_ctx);
                 let ctx = Contexto {
                     estilo: op.estilo.clone(),
                     sitio: Some(sitio),
                     perfil: Perfil::por_tipo(plano.tipo),
+                    corregos,
+                    distancia_agua_m: plano.distancia_agua_m,
                 };
                 // Entropia por assentamento: semente derivada da semente
                 // do mundo e do indice. A capital usa a semente pura.
@@ -2306,11 +2553,14 @@ fn executar() -> Result<(), String> {
                 tipo: "capital", terreno: "planicie",
                 cx: 0.0, cz: 0.0,
                 raio: Perfil::por_tipo("capital").raio, orientacao: 0.0,
+                distancia_agua_m: f32::INFINITY,
             };
             let ctx = Contexto {
                 estilo: op.estilo.clone(),
                 sitio: None,
                 perfil: Perfil::por_tipo("capital"),
+                corregos: Vec::new(),
+                distancia_agua_m: f32::INFINITY,
             };
             let principal = gerar_assentamento(0, &plano, &ctx, op.semente,
                                                &mut hashes_casas);
@@ -2336,9 +2586,13 @@ fn executar() -> Result<(), String> {
     let instancias: Vec<String> = mesh.instancias.iter()
         .map(|(k, v)| format!("\"{k}\":{v}")).collect();
     let assentamentos: Vec<String> = resumos.iter().map(|r| format!(
-        "{{\"nome\":\"{}\",\"tipo\":\"{}\",\"terreno\":\"{}\",\"centro_mundo_x\":{:.3},\"centro_mundo_z\":{:.3},\"cota_base_m\":{:.3},\"raio_m\":{:.3},\"objetos\":{},\"casas\":{}}}",
+        "{{\"nome\":\"{}\",\"tipo\":\"{}\",\"terreno\":\"{}\",\"centro_mundo_x\":{:.3},\"centro_mundo_z\":{:.3},\"cota_base_m\":{:.3},\"raio_m\":{:.3},\"objetos\":{},\"casas\":{},\"distancia_agua_m\":{},\"corrego_m\":{:.1},\"corrego_ligado\":{}}}",
         escapar_json(&r.nome), r.tipo, r.terreno, r.cx, r.cz, r.cota,
-        r.raio, r.objetos, r.casas)).collect();
+        r.raio, r.objetos, r.casas,
+        if r.distancia_agua_m.is_finite() {
+            format!("{:.1}", r.distancia_agua_m)
+        } else { "null".to_string() },
+        r.corrego_m, r.corrego_ligado)).collect();
     let custo = custo_soma / resumos.len().max(1) as f64;
     let manifesto = format!(concat!(
         "{{\n\"formato\":\"marduk-estruturas-v1\",\"semente\":{},\"versao_dados\":{},",
@@ -2350,6 +2604,7 @@ fn executar() -> Result<(), String> {
         "\"custo_raster_medio_fortran\":{:.6},\"instancias\":{{{}}},",
         "\"estilo\":\"{}\",\"nucleos_aplicados\":{},\"nucleos_total\":{},",
         "\"lotes_rejeitados_terreno\":{},\"quantidade_assentamentos\":{},",
+        "\"escala_humana\":{{\"olho_m\":1.75,\"porta_m\":2.6,\"pe_direito_m\":3.4,\"casa_dois_andares_m\":[7.4,8.6]}},",
         "\"assentamentos\":[{}]{},\"tempo_ms\":{}\n}}\n"),
         op.semente, versao, hash_dados, hash_mesh(&mesh),
         deterministico,

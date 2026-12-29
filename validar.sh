@@ -140,6 +140,21 @@ K_LOCAL=$(grep -A1 'newmtl telhado' saida/cidade.mtl | tail -n 1)
 K_COSTEIRO=$(grep -A1 'newmtl telhado' "$MUNDO1/cidade.mtl" | tail -n 1)
 [ "$K_LOCAL" != "$K_COSTEIRO" ] || falha "estilo costeiro nao mudou a paleta"
 echo "mundo ok: $QUANTIDADE assentamentos, capital em $CENTRO_X,$CENTRO_Z de $MUNDO_M m, cota $(campo cota_base_m "$MANIFESTO_MUNDO") m, nucleos $APLICADOS de $TOTAL_NUCLEOS, rejeitados $(campo lotes_rejeitados_terreno "$MANIFESTO_MUNDO")"
+# Escala humana, sitio perto de agua, corrego ligado e sem disco de
+# grama sobre o terreno do Enki.
+grep -q '"porta_m":2.6' "$MANIFESTO_MUNDO" || falha "manifesto sem porta de 2,6 m"
+grep -q '"casa_dois_andares_m":\[7.4,8.6\]' "$MANIFESTO_MUNDO" \
+    || falha "manifesto sem casa de dois andares em escala humana"
+DIST_AGUA=$(grep -o '"distancia_agua_m":[0-9.]*' "$MANIFESTO_MUNDO" | head -n 1 | cut -d: -f2)
+[ -n "$DIST_AGUA" ] || falha "capital sem distancia da agua"
+awk -v d="$DIST_AGUA" 'BEGIN { exit !(d <= 900) }' \
+    || falha "capital longe da agua: $DIST_AGUA m"
+grep -q '"corrego_ligado":true' "$MANIFESTO_MUNDO" \
+    || falha "nenhum corrego ligado a fonte do Enki"
+if grep -q '^usemtl grama$' "$MUNDO1/cidade.obj"; then
+    falha "disco de grama sobre o terreno do Enki voltou"
+fi
+echo "escala e agua ok: capital a $DIST_AGUA m da agua, corrego ligado, sem disco de grama"
 
 # Centro manual da capital em cima do rio da fixture: lote rejeitado
 # pelo terreno tem que aparecer contado, o centro tem que ser o pedido
