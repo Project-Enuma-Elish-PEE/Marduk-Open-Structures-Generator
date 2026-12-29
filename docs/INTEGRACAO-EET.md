@@ -8,7 +8,8 @@ manifesto.
 
 ## Arquivos de saida
 
-Gerados em `saida/` a cada execucao:
+Gerados em `saida/` por padrao, ou na pasta de `--saida`, a cada
+execucao:
 
 | Arquivo | Conteudo |
 | --- | --- |
@@ -28,15 +29,37 @@ vertice, e o manifesto diz se a geracao foi deterministica.
   muralha tem 208 m de lado.
 - Eixos: x para leste, z para o norte do canal, y para cima. Mao direita
   com y para cima, como o OBJ espera.
-- Origem: centro do zigurate, no meio da praca. A cidade murada ocupa
-  x e z entre -104 e 104 m, o terreno gerado vai de -128 a 128 m nos
-  dois eixos e o canal cruza em z igual a 72 m.
-- Cota: plataforma da cidade em y igual a 1 m dentro da muralha, agua do
-  canal plana em y igual a 0,58 m. Quem posiciona a cidade no mundo do
-  Enki soma o deslocamento na origem, sem escala e sem rotacao.
+- Sem mundo, `coordenadas` no manifesto e `local`: origem no centro do
+  zigurate, cidade murada entre -104 e 104 m em x e z, terreno gerado de
+  -128 a 128 m, canal em z igual a 72 m, plataforma em y igual a 1 m e
+  agua do canal em y igual a 0,58 m. Quem posiciona soma o deslocamento
+  na origem, sem escala e sem rotacao.
+- Com `--bin mundo.bin`, `coordenadas` e `mundo_enki` e a malha ja sai
+  em coordenadas do mundo Enki: x e z em metros de 0 ao lado do mundo,
+  y altura absoluta. O EET detecta `mundo_enki` e usa deslocamento
+  zero, sem escala e sem rotacao. O centro da cidade vai em
+  `centro_mundo_x` e `centro_mundo_z`, a plataforma assenta em
+  `cota_base_m` dentro da muralha, a agua do canal fica 0,42 m abaixo da
+  cota e o terreno gerado vai 160 m para cada lado do centro, com
+  transicao suave da plataforma para o terreno real fora da muralha.
 - Frente local de cada objeto e +z antes da rotacao de quartos de volta
   que vira a porta para a rua. Na malha final tudo ja vem no espaco da
-  cidade, o EET nao aplica transformacao por objeto.
+  cidade ou do mundo, o EET nao aplica transformacao por objeto.
+
+## Entrada: mundo do Enki
+
+O Marduk le o `enki.bin` no formato real do Enki, `TMNKWRLD` formato 2:
+cabecalho de 36 bytes com magia, formato, chave, grade, lado do mundo e
+nivel do mar, depois altura, agua, rio, temperatura e umidade em f32
+planares, cor RGB e mascara. Assinatura, formato e tamanho contra a
+grade sao validados com erro limpo, sem panic. Grade grande entra
+amostrada em no maximo 1024 por lado por seek de linha, mais um retalho
+fino ao redor do sitio, entao o arquivo de grade 8100 nao carrega
+inteiro. O sitio escolhido e plano, seco, de rio baixo, declive e
+variancia baixos, temperatura e umidade adequadas e agua por perto, com
+o custo de declive do Fortran na nota. `--centro x,z` forca o centro.
+Lote sobre agua, rio, mascara fora ou declive forte nao nasce e entra
+contado em `lotes_rejeitados_terreno`.
 
 ## OBJ e MTL
 
@@ -108,6 +131,15 @@ Um objeto JSON por geracao, formato `marduk-estruturas-v1`:
 - `auditoria`: degeneradas, normais para baixo e faces duplicadas.
 - `custo_raster_medio_fortran`: custo medio da grade do Fortran.
 - `instancias`: contagem por tipo repetido, para instanciamento futuro.
+- `estilo`, `nucleos_aplicados`, `nucleos_total`: preset usado e
+  nucleos da geracao, fracao aplicada sobre o total da maquina.
+- `lotes_rejeitados_terreno`: lotes que nao nasceram por agua, rio,
+  mascara ou declive do mundo. Zero sem mundo e zero em sitio bom.
+- `coordenadas`: `local` sem mundo, `mundo_enki` com `--bin`. E o campo
+  que decide o deslocamento no EET, zero em `mundo_enki`.
+- Com mundo: `centro_mundo_x`, `centro_mundo_z` e `cota_base_m` em
+  metros, `mundo_arquivo` com o nome do arquivo, `mundo_chave` em
+  hexadecimal, `mundo_grade`, `mundo_m` e `mar_m` do cabecalho.
 - `tempo_ms`: tempo da geracao completa, com os dois lods e a prova de
   determinismo.
 
@@ -125,8 +157,10 @@ do EET, o Marduk so entrega os dois.
 
 ## O que ainda nao e contrato
 
-- Entrada de altura e bioma do Enki: hoje o terreno e raster analitico
-  local. Quando entrar, a origem e a unidade acima nao mudam.
+- Ligacao do canal interno com o rio ou o mar do Enki: a cidade assenta
+  na cota base e o canal continua interno, sem foz cavada no terreno.
+- Bioma por lote alem de temperatura e umidade na nota do sitio: estilo
+  e escolha de quem gera, nao derivado automatico do bioma ainda.
 - UV e textura: material por nome, sem UV.
 - Interior de predio, porta que abre, streaming por chunk.
 - Instanciamento de GPU: a contagem de instancias ja sai no manifesto,

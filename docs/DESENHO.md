@@ -129,9 +129,52 @@ o Fortran calcula, ninguem copia grade a toa.
 
 Dentro da muralha o terreno assenta em plataforma de cota unica, para
 fundacao nao enterrar um lado e flutuar o outro. Fora, a ondulacao volta
-e a estrada do portao segue o terreno. Quando a entrada de altura do
-Enki entrar, ela substitui o raster analitico local sem mudar o resto:
-a interface ja e grade de altura mais celula.
+e a estrada do portao segue o terreno.
+
+## Sitio no mundo do Enki
+
+Com `--bin`, o mundo entra amostrado em no maximo 1024 por lado, lido
+por seek de linha dos cinco campos planares e da mascara, sem carregar
+o arquivo inteiro. O `raster_custo` do Fortran roda na grade amostrada
+inteira e o custo medio da janela entra na nota de cada candidato, ao
+lado de fracao seca, variancia de altura, rio medio, temperatura,
+umidade, altura sobre o mar e agua por perto em janela maior. Candidato
+com centro molhado ou rio forte nem entra. Os limiares de fracao seca
+descem em degraus, de 0,98 a 0,75, e o desempate da semente e minusculo
+para nao trocar sitio bom por sitio ruim. Mesmo mundo e mesma semente,
+mesmo sitio.
+
+Escolhido o centro, automatico ou de `--centro x,z`, um retalho fino de
+384 m ao redor dele e lido por seek de segmento de linha, com passo de
+pelo menos 1,5 m. A cota base e a mediana do terreno seco dentro da
+muralha, nunca abaixo do mar mais 1,2 m. A plataforma fica na cota
+dentro da muralha e transiciona suave em 48 m para o terreno real, o
+chao gerado vai a 160 m do centro e quad sob a agua do Enki vira agua.
+A fundacao continua vindo do raster do Fortran sobre a grade local ja
+assentada, entao segue a plataforma e a transicao. Lote sobre agua,
+rio acima de 0,30, mascara fora, altura no mar ou declive acima de 0,55
+nao nasce e e contado em `lotes_rejeitados_terreno`, separado das
+exclusoes geometricas de praca, torre e corredor de ponte. Canal,
+pontes, muralha e conectividade nao mudam: a cidade e a mesma, assentada
+e transladada para as coordenadas do mundo no fim da geracao.
+
+## Estilo e nucleos
+
+Estilo e preset fechado no codigo: mesopotamico, vila, deserto e
+costeiro. Ele muda a paleta do MTL e a gramatica da casa, peso de
+telhado plano, duas aguas e quatro aguas, chance de faixa azul e de
+parede quente. Deserto e quase todo telhado plano ameado, costeiro
+puxa quatro aguas e faixa, vila puxa duas aguas. Nome de material nao
+muda, a Ishtar mapeia igual. O mesopotamico mantem o sorteio historico,
+entao a cidade local da semente 7 nao mudou com a chegada dos estilos.
+
+`--nucleos` aceita fracao do total, todos ou numero direto. Com a opcao
+dada, o processo se reexecuta sob `taskset` com guarda no ambiente para
+nao reexecutar em loop, `OMP_NUM_THREADS` acompanha para o Fortran e os
+numeros originais viajam no ambiente, porque depois do corte de
+afinidade a maquina parece menor. O manifesto registra aplicados e
+total. A geracao em si continua deterministica com qualquer numero de
+nucleos: RNG por objeto nao depende de ordem nem de paralelismo.
 
 ## LOD
 

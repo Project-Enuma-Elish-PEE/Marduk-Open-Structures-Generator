@@ -3,7 +3,10 @@
 Gerador procedural de estruturas do Project Enuma Elish: cidade murada com
 zigurate, palacio, mercado abobadado, casas entropicas, torres, portoes,
 pontes em arco sobre canal e ruinas, gerada de forma deterministica a
-partir de uma semente e de uma tabela de pesos inteiros.
+partir de uma semente e de uma tabela de pesos inteiros. Com um
+`enki.bin` selecionado, a cidade nasce assentada no melhor sitio daquele
+mundo e sai em coordenadas do mundo Enki, pronta para o EET montar com
+deslocamento zero.
 
 ![Cidade gerada, semente 7](amostras/cidade-rust.png)
 
@@ -40,9 +43,13 @@ o EET prova os tres juntos. Nenhum deles finge o trabalho do outro.
 - Fortran via FFI, `fortran/raster.f90`: raster numerico de declive,
   curvatura, custo de estrada e cota e profundidade de fundacao. Arrays
   lineares contiguos, sem alocacao, chamado do Rust por `bind(C)`.
-- Java, `java/PreviewEditor.java`: preview isometrico com z-buffer e
-  editor Swing de pesos. Salvar peso sobe a versao dos dados. Java nao
-  gera geometria, so mostra e edita.
+- Java, `java/Marduk.java`: interface Swing completa, selecionar o
+  `enki.bin`, semente, pesos com editor, estilo, nucleos, saida, centro
+  automatico ou manual, gerar com log ao vivo, mapa do mundo amostrado
+  com o retangulo da cidade, preview isometrico, salvar o pacote e abrir
+  no EET. `java/PreviewEditor.java` guarda o render isometrico com
+  z-buffer e auto-centro pelo bbox, reusado pela interface. Salvar peso
+  sobe a versao dos dados. Java nao gera geometria, so mostra e edita.
 - Dados, `dados/pesos.csv`: peso base, peso de centro, peso de margem e
   custo por arquetipo, com versao e hash no manifesto.
 - Validacao estatistica separada: `saida/validacao.csv` com peso, custo
@@ -88,6 +95,24 @@ Semente 7, 1 nucleo, depois da auditoria visual completa em
   capitel, 30 abobadas, 4 escadarias, 2 cupulas e 3 pontes em arco.
 - Custo raster medio do Fortran: 1,563800.
 
+Cidade assentada no mundo fixture de `validar.sh`, grade 513, lado
+4096 m, semente 7:
+
+- Sitio escolhido em 1352,536, cota base 20,06 m, fracao seca 1,000 na
+  janela da cidade, 0 lotes rejeitados pelo terreno, 198 objetos e 148
+  casas unicas, transposicao 0, conectados 198 de 198.
+- OBJ em coordenadas do mundo: x de 1192 a 1512 m, z de 376 a 696 m,
+  64866 triangulos no estilo mesopotamico e 56446 no costeiro, com a
+  paleta do MTL trocada de verdade.
+- Centro manual em cima do rio da fixture, 2500,2048: 92 lotes
+  rejeitados pelo terreno, contados no manifesto, garantias de pe.
+- Mundo de grade 8100 entra amostrado em 1013x1013 por seek de linha,
+  sem carregar o arquivo de cerca de 1,5 GB inteiro.
+
+![Mapa do mundo fixture com a cidade](amostras/mapa-mundo.png)
+
+![Cidade assentada no mundo, isometrico](amostras/cidade-mundo.png)
+
 ![LOD1 da mesma cidade](amostras/cidade-lod1.png)
 
 ## Uso
@@ -95,14 +120,31 @@ Semente 7, 1 nucleo, depois da auditoria visual completa em
 Um comando, com deteccao de toolchain como na Ishtar:
 
 ```bash
-./run.sh            # compila, gera a cidade e as amostras
-./run.sh preview    # o mesmo e abre o preview Java
-./run.sh smoke      # compila e gera, sem Java e sem janela
-./validar.sh        # smoke com determinismo e garantias conferidas
+./run.sh            # compila e abre a interface Java completa
+./run.sh gerar --bin mundo.bin --semente 7 --estilo costeiro --nucleos 1/2
+./run.sh gerar --help
+./run.sh smoke      # compila e gera a cidade local, sem janela
+./run.sh amostras   # gera e regenera as amostras
+./run.sh preview    # preview isometrico legado
+./validar.sh        # determinismo, garantias e cidade no mundo fixture
 ```
 
-`run.sh` procura cargo no PATH ou no rustup, Java 17 ou maior para o
-preview e gfortran no ambiente, no PATH ou na toolchain portatil
+Na interface: escolha o `enki.bin`, confira semente, pesos, estilo,
+nucleos, pasta de saida e centro automatico ou manual, aperte Gerar e
+acompanhe o log. As abas mostram o mapa do mundo com o retangulo da
+cidade e o isometrico centrado pelo bbox. Salvar saida copia o pacote
+para a pasta escolhida. Abrir no EET roda o `run.sh` da pasta do EET,
+detectada em `../Enuma-Elish-Tests`, com o comando editavel
+`./run.sh {mundo} {cidade}` sem travar a interface.
+
+Na CLI, `--bin` assenta a cidade no mundo, `--centro x,z` forca o
+centro em metros do mundo, `--estilo` aceita mesopotamico, vila, deserto
+e costeiro mudando paleta e telhado, `--nucleos` aceita 1/8, 1/4, 1/2,
+todos ou um numero e reexecuta sob `taskset` com `OMP_NUM_THREADS`,
+`--saida` escolhe a pasta e `--dados` a tabela de pesos.
+
+`run.sh` procura cargo no PATH ou no rustup, Java 17 ou maior para a
+interface e gfortran no ambiente, no PATH ou na toolchain portatil
 compartilhada com Ishtar e EET em `~/.cache/enuma-elish/toolchain`. Se
 faltar gfortran, baixa a toolchain portatil para a pasta do usuario, sem
 sudo, uma vez so.
@@ -110,19 +152,24 @@ sudo, uma vez so.
 Direto pelo cargo tambem funciona, com gfortran instalado:
 
 ```bash
-cargo run --release -- --semente 7 --dados dados/pesos.csv
+cargo run --release -- --bin mundo.bin --semente 7 --dados dados/pesos.csv
 ```
 
 ## Saida
 
-Gerada em `saida/`, fora do versionamento:
+Gerada em `saida/` por padrao, ou na pasta de `--saida`, fora do
+versionamento:
 
 - `cidade.obj` e `cidade.mtl`: LOD0, normal por face, material por nome.
 - `cidade-lod1.obj` e `cidade-lod1.mtl`: LOD1 da mesma cidade.
 - `cidade.bin` e `cidade-lod1.bin`: binario MARDUK03 para o EET.
 - `manifesto.json`: semente, versao e hash dos dados, hash da malha,
-  determinismo, contagens, transposicao, conectividade, auditoria e
-  instancias.
+  determinismo, contagens, transposicao, conectividade, auditoria,
+  instancias, estilo, nucleos aplicados e total e lotes rejeitados pelo
+  terreno. Com mundo, soma `coordenadas` igual a `mundo_enki`,
+  `centro_mundo_x`, `centro_mundo_z`, `cota_base_m`, `mundo_arquivo`,
+  `mundo_chave`, `mundo_grade`, `mundo_m` e `mar_m`. Sem mundo,
+  `coordenadas` e `local`.
 - `validacao.csv`: peso, custo e observados por arquetipo.
 
 Formato, coordenadas, materiais e LOD estao contratados em
@@ -131,9 +178,13 @@ RNG por objeto e conectividade, esta em `docs/DESENHO.md`.
 
 ## Limites honestos
 
-- Terreno raster analitico local: o Marduk ainda nao le o mundo do Enki.
-  A entrada de altura e bioma do Enki e o proximo contrato, nao fingido
-  aqui.
+- A escolha de sitio enxerga o mundo amostrado em ate 1024 por lado e
+  um retalho fino ao redor do centro. Detalhe menor que a celula
+  amostrada nao entra na nota do sitio, entra na rejeicao de lote.
+- Dentro da muralha a cidade assenta numa plataforma na cota base, com
+  transicao suave de 48 m para o terreno real fora dela. Nao e terraco
+  acompanhando cada curva do terreno, e o canal interno nao se liga
+  sozinho ao rio do Enki.
 - Grade de avenidas regular, sem tensor field, Voronoi ou subdivisao
   formal de quarteirao. Rua tem fita na malha e grafo seguindo ponte e
   cais.
@@ -141,8 +192,12 @@ RNG por objeto e conectividade, esta em `docs/DESENHO.md`.
   Material sai por nome para a Ishtar mapear.
 - Instancia e contada e a geometria repetida ainda vai expandida no OBJ
   e no binario. Instanciamento de GPU e contrato futuro com o EET.
-- Preview isometrico nao prova o quadro 3D do EET. A prova visual e
-  integrar pelo contrato e olhar no EET, na maquina de quem testa.
+- Preview isometrico nao prova o quadro 3D do EET, e a janela da
+  interface so prova aberta na maquina de quem testa. A prova visual e
+  integrar pelo contrato e olhar no EET.
+- O comando de abrir no EET e um modelo editavel na interface, porque a
+  forma exata de chamar o `run.sh` dele e contrato do EET. Se ele pedir
+  outra forma, ajuste o campo sem recompilar nada.
 
 ## Licenca
 
