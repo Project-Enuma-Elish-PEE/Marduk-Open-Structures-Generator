@@ -6,9 +6,11 @@
 # deterministico, transposicao zero, todo mundo conectado, casa unica
 # e malha sem degenerada nem face duplicada. Depois gera um mundo
 # fixture pequeno no formato real do Enki pelo proprio binario, assenta
-# a cidade nele duas vezes e confere coordenadas mundo_enki, centro
-# dentro do mundo, bbox do OBJ, nucleos, centro manual com lote
-# rejeitado pelo rio e erro limpo em bin invalido. Java compila a
+# os assentamentos nele duas vezes e confere coordenadas mundo_enki,
+# quantidade e tipos variados, grupos OBJ nos dois LODs, soma dos
+# assentamentos igual ao total, centro da capital dentro do mundo,
+# bbox do OBJ, nucleos, centro manual da capital com lote rejeitado
+# pelo rio e erro limpo em bin invalido. Java compila a
 # interface e renderiza mapa e isometrico se houver JDK 17 ou maior;
 # sem Java, avisa e segue.
 set -eu
@@ -19,8 +21,11 @@ cp saida/manifesto.json /tmp/marduk-manifesto-1.json
 ./target/release/marduk --semente 7 --dados dados/pesos.csv >/dev/null
 cp saida/manifesto.json /tmp/marduk-manifesto-2.json
 
+# Primeira ocorrencia do campo: o array de assentamentos repete nomes
+# como objetos e casas, e o total do manifesto vem antes dele.
 campo() {
-    sed -n "s/.*\"$1\":\\(true\\|false\\|\"[^\"]*\"\\|[0-9][0-9]*\\).*/\\1/p" "$2" | head -n 1
+    grep -o "\"$1\":\(true\|false\|\"[^\"]*\"\|[0-9][0-9]*\)" "$2" \
+        | head -n 1 | sed 's/^"[^"]*"://'
 }
 falha() {
     echo "FALHA: $*" >&2
@@ -54,8 +59,10 @@ magia=$(head -c 8 saida/cidade.bin)
 echo "saida ok: OBJ, MTL, binario MARDUK03, manifesto e validacao"
 [ "$(campo coordenadas saida/manifesto.json)" = '"local"' ] \
     || falha "sem bin, coordenadas deviam ser locais"
+[ "$(campo quantidade_assentamentos saida/manifesto.json)" = "1" ] \
+    || falha "sem bin, devia ser uma cidade local so"
 
-# Cidade assentada num mundo do Enki: fixture gerada pelo proprio
+# Assentamentos num mundo do Enki: fixture gerada pelo proprio
 # binario no formato real, duas geracoes para determinismo.
 FIXTURE=/tmp/marduk-mundo-fixture.bin
 MUNDO1=/tmp/marduk-saida-mundo1
@@ -78,11 +85,36 @@ done
 [ "$(campo deterministico "$MANIFESTO_MUNDO")" = "true" ] \
     || falha "manifesto do mundo diz nao deterministico"
 [ "$(campo maior_transposicao_m2 "$MANIFESTO_MUNDO")" = "0" ] \
-    || falha "transposicao maior que zero na cidade do mundo"
+    || falha "transposicao maior que zero nos assentamentos do mundo"
 [ "$(campo conectados "$MANIFESTO_MUNDO")" = "$(campo total_conectividade "$MANIFESTO_MUNDO")" ] \
-    || falha "objeto desconectado na cidade do mundo"
+    || falha "objeto desconectado nos assentamentos do mundo"
 [ "$(campo casas "$MANIFESTO_MUNDO")" = "$(campo casas_unicas "$MANIFESTO_MUNDO")" ] \
-    || falha "casa repetida na cidade do mundo"
+    || falha "casa repetida nos assentamentos do mundo"
+QUANTIDADE=$(campo quantidade_assentamentos "$MANIFESTO_MUNDO")
+[ "$QUANTIDADE" -ge 6 ] \
+    || falha "fixture de 4096 m devia ter 6 ou mais assentamentos, tem $QUANTIDADE"
+for tipo in capital cidade vila aldeia povoado; do
+    grep -q "\"tipo\":\"$tipo\"" "$MANIFESTO_MUNDO" \
+        || falha "manifesto do mundo sem assentamento do tipo $tipo"
+done
+grep -q '"assentamentos":\[{"nome":"[^"]*","tipo":"capital"' "$MANIFESTO_MUNDO" \
+    || falha "primeiro assentamento do manifesto nao e a capital"
+# Soma de objetos e casas dos assentamentos igual ao total do manifesto.
+for c in objetos casas; do
+    soma=$(grep -o "\"$c\":[0-9]*" "$MANIFESTO_MUNDO" | cut -d: -f2 \
+        | awk 'NR > 1 { s += $1 } END { print s + 0 }')
+    [ "$soma" = "$(campo "$c" "$MANIFESTO_MUNDO")" ] \
+        || falha "soma de $c dos assentamentos $soma difere do total $(campo "$c" "$MANIFESTO_MUNDO")"
+done
+# Um grupo OBJ por assentamento, mesma ordem nos dois LODs.
+grep '^o assentamento_' "$MUNDO1/cidade.obj" > /tmp/marduk-grupos-lod0.txt
+grep '^o assentamento_' "$MUNDO1/cidade-lod1.obj" > /tmp/marduk-grupos-lod1.txt
+[ "$(wc -l < /tmp/marduk-grupos-lod0.txt)" -eq "$QUANTIDADE" ] \
+    || falha "grupos OBJ do LOD0 nao batem com a quantidade de assentamentos"
+cmp -s /tmp/marduk-grupos-lod0.txt /tmp/marduk-grupos-lod1.txt \
+    || falha "grupos OBJ diferem entre LOD0 e LOD1"
+head -n 1 /tmp/marduk-grupos-lod0.txt | grep -q '^o assentamento_0_capital$' \
+    || falha "primeiro grupo OBJ nao e a capital"
 CENTRO_X=$(campo centro_mundo_x "$MANIFESTO_MUNDO")
 CENTRO_Z=$(campo centro_mundo_z "$MANIFESTO_MUNDO")
 MUNDO_M=$(campo mundo_m "$MANIFESTO_MUNDO")
@@ -107,18 +139,24 @@ fi
 K_LOCAL=$(grep -A1 'newmtl telhado' saida/cidade.mtl | tail -n 1)
 K_COSTEIRO=$(grep -A1 'newmtl telhado' "$MUNDO1/cidade.mtl" | tail -n 1)
 [ "$K_LOCAL" != "$K_COSTEIRO" ] || falha "estilo costeiro nao mudou a paleta"
-echo "mundo ok: centro $CENTRO_X,$CENTRO_Z de $MUNDO_M m, cota $(campo cota_base_m "$MANIFESTO_MUNDO") m, nucleos $APLICADOS de $TOTAL_NUCLEOS, rejeitados $(campo lotes_rejeitados_terreno "$MANIFESTO_MUNDO")"
+echo "mundo ok: $QUANTIDADE assentamentos, capital em $CENTRO_X,$CENTRO_Z de $MUNDO_M m, cota $(campo cota_base_m "$MANIFESTO_MUNDO") m, nucleos $APLICADOS de $TOTAL_NUCLEOS, rejeitados $(campo lotes_rejeitados_terreno "$MANIFESTO_MUNDO")"
 
-# Centro manual em cima do rio da fixture: lote rejeitado pelo terreno
-# tem que aparecer contado, e o centro tem que ser o pedido.
+# Centro manual da capital em cima do rio da fixture: lote rejeitado
+# pelo terreno tem que aparecer contado, o centro tem que ser o pedido
+# e os demais assentamentos seguem espalhados pelo mundo.
 ./target/release/marduk --bin "$FIXTURE" --centro 2500,2048 \
     --saida /tmp/marduk-saida-rio >/dev/null 2>&1
 [ "$(campo centro_mundo_x /tmp/marduk-saida-rio/manifesto.json)" = "2500" ] \
-    || falha "centro manual nao foi respeitado"
+    || falha "centro manual da capital nao foi respeitado"
+grep -q '"tipo":"capital","terreno":"[^"]*","centro_mundo_x":2500' \
+    /tmp/marduk-saida-rio/manifesto.json \
+    || falha "capital do manifesto nao esta no centro manual"
+[ "$(campo quantidade_assentamentos /tmp/marduk-saida-rio/manifesto.json)" -ge 6 ] \
+    || falha "centro manual devia manter os demais assentamentos"
 REJEITADOS_RIO=$(campo lotes_rejeitados_terreno /tmp/marduk-saida-rio/manifesto.json)
 [ "$REJEITADOS_RIO" -gt 0 ] \
     || falha "centro no rio devia rejeitar lote pelo terreno"
-echo "centro manual ok: 2500,2048 com $REJEITADOS_RIO lotes rejeitados pelo terreno"
+echo "centro manual ok: capital em 2500,2048 com $REJEITADOS_RIO lotes rejeitados pelo terreno"
 
 # Bin invalido: erro limpo, codigo nonzero, sem panic.
 printf 'lixo' > /tmp/marduk-lixo.bin

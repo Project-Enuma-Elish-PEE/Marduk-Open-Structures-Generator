@@ -183,8 +183,8 @@ mkdir -p java/out amostras
 "$JAVA_BIN" -cp java/out PreviewEditor saida/cidade.obj saida/cidade.mtl --png amostras/centro-zigurate.png 2.6
 "$JAVA_BIN" -cp java/out PreviewEditor saida/cidade-lod1.obj saida/cidade-lod1.mtl --png amostras/cidade-lod1.png
 "$JAVA_BIN" -cp java/out PreviewEditor saida/cidade.obj saida/cidade.mtl --png amostras/cidade-costas.png --costas
-# Amostra com mundo: fixture no formato real do Enki, cidade assentada,
-# mapa com o retangulo da cidade e isometrico em coordenadas do mundo.
+# Amostra com mundo: fixture no formato real do Enki, assentamentos
+# espalhados, mapa com todos marcados e isometrico do mundo inteiro.
 FIXTURE="${TMPDIR:-/tmp}/marduk-mundo-fixture.bin"
 SAIDA_MUNDO="${TMPDIR:-/tmp}/marduk-amostra-mundo"
 ./target/release/marduk --fixture-enki "$FIXTURE"

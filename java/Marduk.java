@@ -14,8 +14,8 @@ import javax.swing.*;
  * Marduk: interface completa em Swing.
  *
  * Seleciona o enki.bin do Enki, semente, pesos, estilo, nucleos, saida e
- * centro automatico ou manual, gera chamando o binario release em Rust com
- * log ao vivo e mostra o mapa do mundo amostrado com o retangulo da cidade
+ * centro da capital automatico ou manual, gera chamando o binario Rust com
+ * log ao vivo e mostra o mapa do mundo amostrado com todos os assentamentos
  * e o preview isometrico reusando o render do PreviewEditor. Java nao gera
  * geometria: quem gera e o Rust com o raster do Fortran.
  */
@@ -131,8 +131,19 @@ public class Marduk {
         return base;
     }
 
-    /** Mapa com norte para cima; retangulo da muralha se houver centro. */
-    static BufferedImage desenharMapa(Mundo m, Double centroX, Double centroZ, int lado) {
+    static class AssentamentoMapa {
+        String nome;
+        String tipo;
+        double x;
+        double z;
+        double raio;
+    }
+
+    /** Mapa com norte para cima; cada assentamento do manifesto vira um
+     * circulo do tamanho da pegada, capital em rosa com cruz e nome. */
+    static BufferedImage desenharMapa(Mundo m,
+                                      List<AssentamentoMapa> assentamentos,
+                                      int lado) {
         BufferedImage img = new BufferedImage(lado, lado, BufferedImage.TYPE_INT_RGB);
         for (int py = 0; py < lado; py++) {
             int sj = Math.min(m.sn - 1, (lado - 1 - py) * m.sn / lado);
@@ -141,21 +152,39 @@ public class Marduk {
                 img.setRGB(px, py, corMapa(m, sj * m.sn + si).getRGB());
             }
         }
-        if (centroX != null && centroZ != null && m.mundoM > 0) {
+        if (assentamentos != null && !assentamentos.isEmpty() && m.mundoM > 0) {
             Graphics2D g = img.createGraphics();
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING,
+                               RenderingHints.VALUE_ANTIALIAS_ON);
             double escala = lado / m.mundoM;
-            int x0 = (int) Math.round((centroX - 104) * escala);
-            int x1 = (int) Math.round((centroX + 104) * escala);
-            int y0 = lado - (int) Math.round((centroZ + 104) * escala);
-            int y1 = lado - (int) Math.round((centroZ - 104) * escala);
-            int cx = (int) Math.round(centroX * escala);
-            int cy = lado - (int) Math.round(centroZ * escala);
-            g.setColor(new Color(255, 40, 90));
-            g.setStroke(new BasicStroke(Math.max(2f, lado / 320f)));
-            g.drawRect(x0, y0, Math.max(3, x1 - x0), Math.max(3, y1 - y0));
-            int cruz = Math.max(6, lado / 80);
-            g.drawLine(cx - cruz, cy, cx + cruz, cy);
-            g.drawLine(cx, cy - cruz, cx, cy + cruz);
+            for (AssentamentoMapa a : assentamentos) {
+                boolean capital = "capital".equals(a.tipo);
+                int cx = (int) Math.round(a.x * escala);
+                int cy = lado - (int) Math.round(a.z * escala);
+                int r = Math.max(capital ? 10 : 6,
+                                 (int) Math.round(a.raio * escala));
+                g.setColor(capital ? new Color(255, 40, 90)
+                                   : new Color(255, 190, 40));
+                g.setStroke(new BasicStroke(
+                        Math.max(2f, lado / (capital ? 280f : 420f))));
+                g.drawOval(cx - r, cy - r, 2 * r, 2 * r);
+                g.fillOval(cx - 3, cy - 3, 6, 6);
+                if (capital) {
+                    int cruz = Math.max(8, lado / 70);
+                    g.drawLine(cx - cruz, cy, cx + cruz, cy);
+                    g.drawLine(cx, cy - cruz, cx, cy + cruz);
+                }
+                if (a.nome != null && lado >= 640) {
+                    g.setFont(new Font(Font.SANS_SERIF, Font.BOLD,
+                                       capital ? 15 : 12));
+                    int tx = Math.min(lado - 70, cx + r + 4);
+                    int ty = Math.max(14, cy - r - 4);
+                    g.setColor(new Color(20, 24, 32));
+                    g.drawString(a.nome, tx + 1, ty + 1);
+                    g.setColor(Color.WHITE);
+                    g.drawString(a.nome, tx, ty);
+                }
+            }
             g.dispose();
         }
         return img;
@@ -172,6 +201,27 @@ public class Marduk {
         return mt.find() ? mt.group(1) : null;
     }
 
+    static List<AssentamentoMapa> assentamentosManifesto(String texto) {
+        List<AssentamentoMapa> lista = new ArrayList<>();
+        Matcher mt = Pattern.compile(
+                "\\{\"nome\":\"([^\"]*)\",\"tipo\":\"([^\"]*)\""
+                + ",\"terreno\":\"[^\"]*\""
+                + ",\"centro_mundo_x\":(-?[0-9]+(?:\\.[0-9]+)?)"
+                + ",\"centro_mundo_z\":(-?[0-9]+(?:\\.[0-9]+)?)"
+                + ",\"cota_base_m\":-?[0-9]+(?:\\.[0-9]+)?"
+                + ",\"raio_m\":([0-9]+(?:\\.[0-9]+)?)").matcher(texto);
+        while (mt.find()) {
+            AssentamentoMapa a = new AssentamentoMapa();
+            a.nome = mt.group(1);
+            a.tipo = mt.group(2);
+            a.x = Double.parseDouble(mt.group(3));
+            a.z = Double.parseDouble(mt.group(4));
+            a.raio = Double.parseDouble(mt.group(5));
+            lista.add(a);
+        }
+        return lista;
+    }
+
     // ---------- interface ----------
     final JTextField campoBin = new JTextField();
     final JTextField campoSemente = new JTextField("7");
@@ -181,7 +231,7 @@ public class Marduk {
     final JComboBox<String> comboNucleos = new JComboBox<>(
             new String[]{"1/2", "1/4", "1/8", "todos", "1", "2", "4"});
     final JTextField campoSaida = new JTextField("saida");
-    final JCheckBox centroManual = new JCheckBox("Centro manual");
+    final JCheckBox centroManual = new JCheckBox("Centro manual da capital");
     final JTextField campoCentroX = new JTextField();
     final JTextField campoCentroZ = new JTextField();
     final JTextField campoEet = new JTextField(detectarEet());
@@ -191,11 +241,12 @@ public class Marduk {
     final PainelImagem painelMapa = new PainelImagem(
             "Sem mundo carregado. Escolha um enki.bin para ver o mapa.");
     final PainelImagem painelIso = new PainelImagem(
-            "Sem cidade ainda. Gere para ver o isometrico.");
+            "Sem assentamentos ainda. Gere para ver o isometrico.");
     JButton botaoGerar;
     Mundo mundoAtual;
     Double centroCidadeX;
     Double centroCidadeZ;
+    List<AssentamentoMapa> assentamentos = List.of();
 
     static String detectarEet() {
         for (String candidato : new String[]{
@@ -363,6 +414,7 @@ public class Marduk {
             mundoAtual = null;
             centroCidadeX = null;
             centroCidadeZ = null;
+            assentamentos = List.of();
             painelMapa.mostrar(null);
             status.setText("Cidade local: coordenadas locais, origem no zigurate.");
         });
@@ -413,7 +465,7 @@ public class Marduk {
         dicaEet.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 13));
         f.larga(dicaEet);
 
-        botaoGerar = new JButton("Gerar cidade");
+        botaoGerar = new JButton("Gerar tudo");
         botaoGerar.setFont(botaoGerar.getFont().deriveFont(Font.BOLD, 15f));
         botaoGerar.addActionListener(e -> gerar());
         JButton botaoSalvar = new JButton("Salvar saida");
@@ -570,7 +622,7 @@ public class Marduk {
                     redesenharMapa();
                     status.setText("Mundo grade " + mundoAtual.grade + ", lado "
                             + Math.round(mundoAtual.mundoM) + " m, mar "
-                            + mundoAtual.marM + " m. Gere para assentar a cidade.");
+                            + mundoAtual.marM + " m. Gere para assentar capital, cidades, vilas, aldeias e povoados.");
                     registrar("mapa carregado: grade " + mundoAtual.grade
                             + " amostra " + mundoAtual.sn + "x" + mundoAtual.sn);
                 } catch (Exception ex) {
@@ -583,7 +635,7 @@ public class Marduk {
 
     void redesenharMapa() {
         if (mundoAtual == null) return;
-        painelMapa.mostrar(desenharMapa(mundoAtual, centroCidadeX, centroCidadeZ, 900));
+        painelMapa.mostrar(desenharMapa(mundoAtual, assentamentos, 900));
     }
 
     static String causa(Exception ex) {
@@ -634,7 +686,7 @@ public class Marduk {
         executarComLog(comando, null, codigo -> {
             botaoGerar.setEnabled(true);
             if (codigo == 0) {
-                status.setText("Cidade gerada em " + campoSaida.getText().trim() + ".");
+                status.setText("Assentamentos gerados em " + campoSaida.getText().trim() + ".");
                 recarregarPreview();
             } else {
                 status.setText("Geracao falhou com codigo " + codigo + ". Veja o log.");
@@ -687,10 +739,16 @@ public class Marduk {
                     String texto = Files.readString(manifesto);
                     centroCidadeX = numeroManifesto(texto, "centro_mundo_x");
                     centroCidadeZ = numeroManifesto(texto, "centro_mundo_z");
+                    assentamentos = assentamentosManifesto(texto);
+                    Double quantidade = numeroManifesto(
+                            texto, "quantidade_assentamentos");
                     Double objetos = numeroManifesto(texto, "objetos");
                     Double casas = numeroManifesto(texto, "casas");
                     Double rejeitados = numeroManifesto(texto, "lotes_rejeitados_terreno");
-                    resumo = "coordenadas " + textoManifesto(texto, "coordenadas")
+                    resumo = "assentamentos "
+                            + (quantidade == null ? assentamentos.size()
+                                                  : quantidade.intValue())
+                            + ", coordenadas " + textoManifesto(texto, "coordenadas")
                             + ", estilo " + textoManifesto(texto, "estilo")
                             + ", objetos " + (objetos == null ? "?" : objetos.intValue())
                             + ", casas " + (casas == null ? "?" : casas.intValue())
@@ -711,7 +769,7 @@ public class Marduk {
                     painelIso.mostrar(get());
                     redesenharMapa();
                     if (resumo != null) {
-                        status.setText("Cidade: " + resumo + ".");
+                        status.setText("Assentamentos: " + resumo + ".");
                         registrar("preview: " + resumo);
                     }
                 } catch (Exception ex) {
@@ -724,12 +782,12 @@ public class Marduk {
     void salvarSaida() {
         Path saida = Paths.get(campoSaida.getText().trim());
         if (!Files.isDirectory(saida)) {
-            status.setText("Nada para salvar: gere a cidade antes.");
+            status.setText("Nada para salvar: gere os assentamentos antes.");
             return;
         }
         JFileChooser fc = new JFileChooser(".");
         fc.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
-        fc.setDialogTitle("Salvar pacote da cidade em");
+        fc.setDialogTitle("Salvar pacote dos assentamentos em");
         if (fc.showSaveDialog(frame) != JFileChooser.APPROVE_OPTION) return;
         Path destino = fc.getSelectedFile().toPath();
         String[] pacote = {"cidade.obj", "cidade.mtl", "cidade.bin",
@@ -802,16 +860,14 @@ public class Marduk {
         }
         if (args.length == 4 && args[0].equals("--mapa-png")) {
             Mundo m = lerMundoAmostrado(Paths.get(args[1]));
-            Double cx = null;
-            Double cz = null;
+            List<AssentamentoMapa> lista = List.of();
             if (!args[2].equals("-")) {
                 String texto = Files.readString(Paths.get(args[2]));
-                cx = numeroManifesto(texto, "centro_mundo_x");
-                cz = numeroManifesto(texto, "centro_mundo_z");
+                lista = assentamentosManifesto(texto);
             }
-            ImageIO.write(desenharMapa(m, cx, cz, 1000), "png", new File(args[3]));
+            ImageIO.write(desenharMapa(m, lista, 1000), "png", new File(args[3]));
             System.out.println("mapa " + args[3] + " grade=" + m.grade
-                    + " amostra=" + m.sn + " centro=" + cx + "," + cz);
+                    + " amostra=" + m.sn + " assentamentos=" + lista.size());
             return;
         }
         if (args.length == 4 && args[0].equals("--iso-png")) {

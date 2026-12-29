@@ -14,7 +14,7 @@ execucao:
 | Arquivo | Conteudo |
 | --- | --- |
 | `cidade.obj`, `cidade.mtl` | LOD0 em Wavefront OBJ, normal por face |
-| `cidade-lod1.obj`, `cidade-lod1.mtl` | LOD1 da mesma cidade |
+| `cidade-lod1.obj`, `cidade-lod1.mtl` | LOD1 dos mesmos assentamentos |
 | `cidade.bin`, `cidade-lod1.bin` | Binario MARDUK03, mesmo conteudo, leitura direta |
 | `manifesto.json` | Semente, hashes, contagens e garantias da geracao |
 | `validacao.csv` | Peso, custo e observados por arquetipo |
@@ -37,11 +37,16 @@ vertice, e o manifesto diz se a geracao foi deterministica.
 - Com `--bin mundo.bin`, `coordenadas` e `mundo_enki` e a malha ja sai
   em coordenadas do mundo Enki: x e z em metros de 0 ao lado do mundo,
   y altura absoluta. O EET detecta `mundo_enki` e usa deslocamento
-  zero, sem escala e sem rotacao. O centro da cidade vai em
-  `centro_mundo_x` e `centro_mundo_z`, a plataforma assenta em
-  `cota_base_m` dentro da muralha, a agua do canal fica 0,42 m abaixo da
-  cota e o terreno gerado vai 160 m para cada lado do centro, com
-  transicao suave da plataforma para o terreno real fora da muralha.
+  zero, sem escala e sem rotacao. Nao e uma cidade so: sao muitos
+  assentamentos espalhados pelos sitios viaveis do mundo inteiro,
+  capital no melhor sitio, cidades, vilas, aldeias e povoados nos
+  demais, cada um com nome, tipo, terreno, centro, cota e raio no
+  manifesto. `centro_mundo_x`, `centro_mundo_z` e `cota_base_m` do
+  topo do manifesto sao os da capital, como sempre. A plataforma de
+  cada assentamento assenta na cota dele, com transicao suave para o
+  terreno real na borda da pegada. Quantidade escala com o lado do
+  mundo com teto por desempenho: 9 na fixture de 4096 m, 25 num mundo
+  de 12000 m, menos em mundo pequeno.
 - Frente local de cada objeto e +z antes da rotacao de quartos de volta
   que vira a porta para a rua. Na malha final tudo ja vem no espaco da
   cidade ou do mundo, o EET nao aplica transformacao por objeto.
@@ -54,12 +59,16 @@ nivel do mar, depois altura, agua, rio, temperatura e umidade em f32
 planares, cor RGB e mascara. Assinatura, formato e tamanho contra a
 grade sao validados com erro limpo, sem panic. Grade grande entra
 amostrada em no maximo 1024 por lado por seek de linha, mais um retalho
-fino ao redor do sitio, entao o arquivo de grade 8100 nao carrega
-inteiro. O sitio escolhido e plano, seco, de rio baixo, declive e
-variancia baixos, temperatura e umidade adequadas e agua por perto, com
-o custo de declive do Fortran na nota. `--centro x,z` forca o centro.
-Lote sobre agua, rio, mascara fora ou declive forte nao nasce e entra
-contado em `lotes_rejeitados_terreno`.
+fino ao redor de cada sitio, entao o arquivo de grade 8100 nao carrega
+inteiro. Sitio bom e plano, seco, de rio baixo, declive e variancia
+baixos, temperatura e umidade adequadas e agua por perto, com o custo
+de declive do Fortran na nota. A capital fica com o melhor sitio; os
+demais assentamentos se espalham por grade sobre o mundo inteiro, um
+por celula quando da, com espacamento minimo sem transposicao entre
+pegadas. Tipo maior vai para sitio de nota maior. `--centro x,z` forca
+o centro da capital e os demais seguem pelo mundo. Lote sobre agua,
+rio, mascara fora ou declive forte nao nasce e entra contado em
+`lotes_rejeitados_terreno`, somado de todos os assentamentos.
 
 ## OBJ e MTL
 
@@ -67,6 +76,11 @@ contado em `lotes_rejeitados_terreno`.
 - Vertices `v` com 4 casas decimais, normais `vn` por face, faces
   `f a//n b//n c//n` com a mesma normal nos tres cantos: sombreamento
   facetado de proposito, a forma le pela face.
+- Grupo `o assentamento_<i>_<tipo>` antes das faces de cada
+  assentamento, nos dois LODs e na mesma ordem, capital primeiro:
+  `o assentamento_0_capital`, `o assentamento_1_cidade` e assim por
+  diante. Quem quer recortar, transmitir ou ligar e desligar por
+  assentamento usa o grupo, ou o raio e o centro do manifesto.
 - `usemtl` troca de material por nome. O MTL traz `newmtl` e `Kd` com a
   cor base de conferencia. Cor de verdade, textura e luz sao da Ishtar:
   o nome do material e a chave, o Kd e so para abrir o OBJ sem a Ishtar
@@ -121,7 +135,7 @@ manifesto, nao sao erro de enrolamento.
 
 Um objeto JSON por geracao, formato `marduk-estruturas-v1`:
 
-- `semente`, `versao_dados`, `hash_dados`: com o que a cidade nasceu.
+- `semente`, `versao_dados`, `hash_dados`: com o que os assentamentos nasceram.
 - `hash_malha`, `deterministico`: prova de que regerar da o mesmo.
 - `objetos`, `casas`, `casas_unicas`: contagem e unicidade.
 - `pares_colisao`, `maior_transposicao_m2`: garantia de transposicao
@@ -134,11 +148,22 @@ Um objeto JSON por geracao, formato `marduk-estruturas-v1`:
 - `estilo`, `nucleos_aplicados`, `nucleos_total`: preset usado e
   nucleos da geracao, fracao aplicada sobre o total da maquina.
 - `lotes_rejeitados_terreno`: lotes que nao nasceram por agua, rio,
-  mascara ou declive do mundo. Zero sem mundo e zero em sitio bom.
+  mascara ou declive do mundo, somados de todos os assentamentos.
+  Zero sem mundo e zero em sitio bom.
+- `quantidade_assentamentos` e `assentamentos`: lista ordenada com a
+  capital primeiro, cada item com `nome`, `tipo` (capital, cidade,
+  vila, aldeia ou povoado), `terreno` (planicie, costa, rio, vale ou
+  montanha), `centro_mundo_x`, `centro_mundo_z`, `cota_base_m`,
+  `raio_m`, `objetos` e `casas`. Objetos e casas somados da lista
+  batem com os totais do topo. Sem mundo a lista tem a cidade local
+  so, no centro 0,0. Forma segue o terreno: costa, rio e vale alongam
+  ao longo da curva de nivel, montanha e compacta e mais alta,
+  planicie e redonda com rotacao da semente. Aldeia e povoado nao tem
+  muralha nem canal e a casa continua tamanho real.
 - `coordenadas`: `local` sem mundo, `mundo_enki` com `--bin`. E o campo
   que decide o deslocamento no EET, zero em `mundo_enki`.
-- Com mundo: `centro_mundo_x`, `centro_mundo_z` e `cota_base_m` em
-  metros, `mundo_arquivo` com o nome do arquivo, `mundo_chave` como
+- Com mundo: `centro_mundo_x`, `centro_mundo_z` e `cota_base_m` da
+  capital em metros, `mundo_arquivo` com o nome do arquivo, `mundo_chave` como
   texto hexadecimal de 16 digitos, sem passar por numero JSON para
   nao perder exatidao acima do i64, `mundo_grade`, `mundo_m` e
   `mar_m` do cabecalho. O EET le esse texto hex e tambem numero
@@ -146,22 +171,27 @@ Um objeto JSON por geracao, formato `marduk-estruturas-v1`:
 - `tempo_ms`: tempo da geracao completa, com os dois lods e a prova de
   determinismo.
 
-O EET pode recusar cidade com `deterministico` falso, transposicao
+O EET pode recusar geracao com `deterministico` falso, transposicao
 maior que zero ou conectados menor que o total. Sao as tres garantias
-que o Marduk assina.
+que o Marduk assina, somadas de todos os assentamentos.
 
 ## LOD
 
-LOD0 e LOD1 sao a mesma cidade: mesma semente, mesmos objetos, mesmas
-portas, mesma conectividade. LOD1 reduz segmento de curva e aneis de
-cupula e troca ameia por parapeito continuo. Trocar de lod nao muda
-colisao nem grafo, so detalhe de silhueta. Distancia de troca e decisao
-do EET, o Marduk so entrega os dois.
+LOD0 e LOD1 sao os mesmos assentamentos: mesma semente, mesmos
+objetos, mesmas portas, mesma conectividade, mesmos grupos OBJ na
+mesma ordem. Capital e cidade tem LOD0 e LOD1 de verdade; vila, aldeia
+e povoado usam a malha LOD1 nos dois arquivos, para o pacote nao
+explodir com dezenas de assentamentos. LOD1 reduz segmento de curva e
+aneis de cupula e troca ameia por parapeito continuo. Trocar de lod
+nao muda colisao nem grafo, so detalhe de silhueta. Distancia de troca
+e decisao do EET, o Marduk so entrega os dois.
 
 ## O que ainda nao e contrato
 
-- Ligacao do canal interno com o rio ou o mar do Enki: a cidade assenta
-  na cota base e o canal continua interno, sem foz cavada no terreno.
+- Ligacao do canal interno com o rio ou o mar do Enki: capital e cidade
+  assentam na cota base e o canal continua interno, sem foz cavada no
+  terreno. Estrada entre assentamentos tambem nao existe ainda: cada
+  um nasce no sitio dele, sem caminho ligando um ao outro.
 - Bioma por lote alem de temperatura e umidade na nota do sitio: estilo
   e escolha de quem gera, nao derivado automatico do bioma ainda.
 - UV e textura: material por nome, sem UV.

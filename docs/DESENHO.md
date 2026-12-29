@@ -131,7 +131,7 @@ Dentro da muralha o terreno assenta em plataforma de cota unica, para
 fundacao nao enterrar um lado e flutuar o outro. Fora, a ondulacao volta
 e a estrada do portao segue o terreno.
 
-## Sitio no mundo do Enki
+## Assentamentos no mundo do Enki
 
 Com `--bin`, o mundo entra amostrado em no maximo 1024 por lado, lido
 por seek de linha dos cinco campos planares e da mascara, sem carregar
@@ -139,24 +139,56 @@ o arquivo inteiro. O `raster_custo` do Fortran roda na grade amostrada
 inteira e o custo medio da janela entra na nota de cada candidato, ao
 lado de fracao seca, variancia de altura, rio medio, temperatura,
 umidade, altura sobre o mar e agua por perto em janela maior. Candidato
-com centro molhado ou rio forte nem entra. Os limiares de fracao seca
-descem em degraus, de 0,98 a 0,75, e o desempate da semente e minusculo
-para nao trocar sitio bom por sitio ruim. Mesmo mundo e mesma semente,
-mesmo sitio.
+com centro molhado ou rio forte nem entra. O terreno de cada candidato
+sai das mesmas estatisticas: montanha alta ou acidentada, rio com campo
+de rio na janela, costa com agua de verdade perto e cota baixa, vale
+com desvio moderado, planicie no resto. Mesmo mundo e mesma semente,
+mesmos assentamentos.
 
-Escolhido o centro, automatico ou de `--centro x,z`, um retalho fino de
-384 m ao redor dele e lido por seek de segmento de linha, com passo de
-pelo menos 1,5 m. A cota base e a mediana do terreno seco dentro da
-muralha, nunca abaixo do mar mais 1,2 m. A plataforma fica na cota
-dentro da muralha e transiciona suave em 48 m para o terreno real, o
-chao gerado vai a 160 m do centro e quad sob a agua do Enki vira agua.
-A fundacao continua vindo do raster do Fortran sobre a grade local ja
-assentada, entao segue a plataforma e a transicao. Lote sobre agua,
-rio acima de 0,30, mascara fora, altura no mar ou declive acima de 0,55
-nao nasce e e contado em `lotes_rejeitados_terreno`, separado das
-exclusoes geometricas de praca, torre e corredor de ponte. Canal,
-pontes, muralha e conectividade nao mudam: a cidade e a mesma, assentada
-e transladada para as coordenadas do mundo no fim da geracao.
+Nao e uma cidade so. A quantidade escala com o lado do mundo com teto
+por desempenho, 9 na fixture de 4096 m e 25 num mundo de 12000 m. A
+capital fica com o melhor sitio, com limiares de fracao seca descendo
+em degraus de 0,98 a 0,75 e desempate da semente minusculo para nao
+trocar sitio bom por sitio ruim. Os demais se espalham por grade sobre
+o mundo inteiro: uma celula por vez, sempre a que fica mais longe do
+que ja foi escolhido, entre os melhores da celula, com bonus para
+terreno ainda nao representado e espacamento minimo sem transposicao
+entre pegadas. Tipo maior vai para sitio de nota maior, com penalidade
+para sitio colado na capital. Conflito de margem ou espacamento com o
+raio de verdade rebaixa o tipo ate caber, ou descarta o assentamento.
+`--centro x,z` forca o centro da capital e os demais seguem pelo mundo.
+
+Perfil por tipo: capital com raio de 160 m, cidade 128 m, vila 80 m,
+aldeia 56 m e povoado 40 m. Capital e cidade tem muralha, canal,
+zigurate, palacio e torres, cidade com densidade de lote menor. Vila
+guarda o zigurate sem muralha nem canal. Aldeia e povoado sao recorte
+circular menor, pracinha no centro, sem monumental, casa tamanho real
+e densidade propria. Forma segue o terreno: costa, rio e vale alongam
+ao longo da curva de nivel, perpendicular ao gradiente da altura;
+montanha e compacta e mais alta; planicie e redonda com rotacao da
+semente. Capital fica redonda e sem rotacao, como sempre. Entropia e
+por assentamento, semente derivada da semente do mundo e do indice, e
+os hashes de casa sao compartilhados entre assentamentos: nenhuma casa
+igual no mundo inteiro.
+
+Escolhido cada centro, um retalho fino de 384 m ao redor dele e lido
+por seek de segmento de linha, com passo de pelo menos 1,5 m. A cota
+base e a mediana do terreno seco dentro do raio, nunca abaixo do mar
+mais 1,2 m. A plataforma fica na cota e transiciona suave para o
+terreno real na borda da pegada, quad sob a agua do Enki vira agua. A
+fundacao continua vindo do raster do Fortran sobre a grade local ja
+assentada. Lote sobre agua, rio acima de 0,30, mascara fora, altura no
+mar ou declive acima de 0,55 nao nasce e e contado em
+`lotes_rejeitados_terreno`, somado de todos os assentamentos.
+
+Desempenho manda no desenho: capital e cidade geram LOD0 e LOD1, vila,
+aldeia e povoado geram so a malha LOD1 e repetem nos dois arquivos. A
+prova de determinismo interna regenera so a capital e compara o hash;
+o `validar.sh` ainda compara o hash da malha inteira entre execucoes.
+Na fixture de 4096 m sao 9 assentamentos, 478 objetos, 362 casas
+unicas, 143495 triangulos no LOD0 e 105224 no LOD1, cerca de 0,64 s.
+Num mundo sintetico de 12000 m sao 25 assentamentos e 298153
+triangulos em cerca de 1,65 s.
 
 ## Estilo e nucleos
 
@@ -178,9 +210,11 @@ nucleos: RNG por objeto nao depende de ordem nem de paralelismo.
 
 ## LOD
 
-LOD0 e a cidade cheia. LOD1 e a mesma cidade, mesma semente, mesmos
-objetos e mesma conectividade, com menos segmentos nas curvas, cupula
-com menos aneis e ameia trocada por parapeito continuo para nao sumir
-em pop. Na semente 7: 63686 triangulos no LOD0, 41582 no LOD1. LOD nao
-e outra cidade, e a mesma forma com menos detalhe, gerada pela mesma
-gramatica com o parametro de lod.
+LOD0 e o assentamento cheio. LOD1 e o mesmo assentamento, mesma
+semente, mesmos objetos e mesma conectividade, com menos segmentos nas
+curvas, cupula com menos aneis e ameia trocada por parapeito continuo
+para nao sumir em pop. Na cidade local da semente 7: 63686 triangulos
+no LOD0, 41582 no LOD1. Com mundo, capital e cidade tem os dois LODs
+de verdade e os assentamentos menores repetem a malha LOD1 nos dois
+arquivos. LOD nao e outro assentamento, e a mesma forma com menos
+detalhe, gerada pela mesma gramatica com o parametro de lod.

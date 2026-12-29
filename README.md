@@ -1,12 +1,15 @@
 # Marduk Open Structures Generator
 
-Gerador procedural de estruturas do Project Enuma Elish: cidade murada com
-zigurate, palacio, mercado abobadado, casas entropicas, torres, portoes,
-pontes em arco sobre canal e ruinas, gerada de forma deterministica a
-partir de uma semente e de uma tabela de pesos inteiros. Com um
-`enki.bin` selecionado, a cidade nasce assentada no melhor sitio daquele
-mundo e sai em coordenadas do mundo Enki, pronta para o EET montar com
-deslocamento zero.
+Gerador procedural de estruturas do Project Enuma Elish: capital murada
+com zigurate, palacio, mercado abobadado, casas entropicas, torres,
+portoes, pontes em arco sobre canal e ruinas, gerada de forma
+deterministica a partir de uma semente e de uma tabela de pesos
+inteiros. Com um `enki.bin` selecionado, nao nasce uma cidade so:
+assentamentos de todo tamanho se espalham pelos sitios viaveis do mundo
+inteiro, capital no melhor sitio, cidades, vilas, aldeias e povoados
+nos demais, cada um com forma do terreno dele, tudo em coordenadas do
+mundo Enki, pronto para o EET montar com deslocamento zero. Sem mundo,
+uma cidade local na origem, como sempre.
 
 ![Cidade gerada, semente 7](amostras/cidade-rust.png)
 
@@ -45,8 +48,9 @@ o EET prova os tres juntos. Nenhum deles finge o trabalho do outro.
   lineares contiguos, sem alocacao, chamado do Rust por `bind(C)`.
 - Java, `java/Marduk.java`: interface Swing completa, selecionar o
   `enki.bin`, semente, pesos com editor, estilo, nucleos, saida, centro
-  automatico ou manual, gerar com log ao vivo, mapa do mundo amostrado
-  com o retangulo da cidade, preview isometrico, salvar o pacote e abrir
+  da capital automatico ou manual, gerar com log ao vivo, mapa do mundo
+  amostrado com todos os assentamentos marcados pelo nome, preview
+  isometrico, salvar o pacote e abrir
   no EET. `java/PreviewEditor.java` guarda o render isometrico com
   z-buffer e auto-centro pelo bbox, reusado pela interface. Salvar peso
   sobe a versao dos dados. Java nao gera geometria, so mostra e edita.
@@ -95,23 +99,30 @@ Semente 7, 1 nucleo, depois da auditoria visual completa em
   capitel, 30 abobadas, 4 escadarias, 2 cupulas e 3 pontes em arco.
 - Custo raster medio do Fortran: 1,563800.
 
-Cidade assentada no mundo fixture de `validar.sh`, grade 513, lado
+Assentamentos no mundo fixture de `validar.sh`, grade 513, lado
 4096 m, semente 7:
 
-- Sitio escolhido em 1352,536, cota base 20,06 m, fracao seca 1,000 na
-  janela da cidade, 0 lotes rejeitados pelo terreno, 198 objetos e 148
-  casas unicas, transposicao 0, conectados 198 de 198.
-- OBJ em coordenadas do mundo: x de 1192 a 1512 m, z de 376 a 696 m,
-  64866 triangulos no estilo mesopotamico e 56446 no costeiro, com a
-  paleta do MTL trocada de verdade.
-- Centro manual em cima do rio da fixture, 2500,2048: 92 lotes
-  rejeitados pelo terreno, contados no manifesto, garantias de pe.
-- Mundo de grade 8100 entra amostrado em 1013x1013 por seek de linha,
-  sem carregar o arquivo de cerca de 1,5 GB inteiro.
+- 9 assentamentos espalhados pelo mundo: 1 capital, 1 cidade, 2 vilas,
+  3 aldeias e 2 povoados, em planicie, costa e montanha. Capital em
+  1352,536, cota base 20,06 m, fracao seca 1,000 na janela dela.
+- Somados: 478 objetos, 362 casas e 362 hashes unicos, transposicao 0,
+  conectados 478 de 478, 0 lotes rejeitados pelo terreno, 143495
+  triangulos no LOD0 e 105224 no LOD1, cerca de 0,64 s de geracao.
+  Vila, aldeia e povoado usam a malha LOD1 nos dois arquivos.
+- OBJ em coordenadas do mundo, bbox x de 228 a 3898 m e z de 376 a
+  3335 m, um grupo `o assentamento_<i>_<tipo>` por assentamento nos
+  dois LODs, capital primeiro.
+- Centro manual da capital em cima do rio da fixture, 2500,2048: 92
+  lotes rejeitados pelo terreno, contados no manifesto, os outros 8
+  assentamentos seguem espalhados e as garantias ficam de pe.
+- Num mundo sintetico de 12000 m sao 25 assentamentos e 298153
+  triangulos em cerca de 1,65 s. Mundo de grade 8100 entra amostrado
+  em 1013x1013 por seek de linha, sem carregar o arquivo de cerca de
+  1,5 GB inteiro.
 
-![Mapa do mundo fixture com a cidade](amostras/mapa-mundo.png)
+![Mapa do mundo fixture com os assentamentos](amostras/mapa-mundo.png)
 
-![Cidade assentada no mundo, isometrico](amostras/cidade-mundo.png)
+![Assentamentos espalhados no mundo, isometrico](amostras/cidade-mundo.png)
 
 ![LOD1 da mesma cidade](amostras/cidade-lod1.png)
 
@@ -126,21 +137,24 @@ Um comando, com deteccao de toolchain como na Ishtar:
 ./run.sh smoke      # compila e gera a cidade local, sem janela
 ./run.sh amostras   # gera e regenera as amostras
 ./run.sh preview    # preview isometrico legado
-./validar.sh        # determinismo, garantias e cidade no mundo fixture
+./validar.sh        # determinismo, garantias e assentamentos no fixture
 ```
 
 Na interface: escolha o `enki.bin`, confira semente, pesos, estilo,
-nucleos, pasta de saida e centro automatico ou manual, aperte Gerar e
-acompanhe o log. As abas mostram o mapa do mundo com o retangulo da
-cidade e o isometrico centrado pelo bbox. Salvar saida copia o pacote
+nucleos, pasta de saida e centro da capital automatico ou manual,
+aperte Gerar e acompanhe o log, que lista cada assentamento com tipo,
+terreno e coordenadas. As abas mostram o mapa do mundo com todos os
+assentamentos marcados pelo nome e o isometrico centrado pelo bbox.
+Salvar saida copia o pacote
 para a pasta escolhida. Abrir no EET roda o `run.sh` da pasta do EET,
 detectada em `../Enuma-Elish-Tests`, com o comando editavel
 `./run.sh {mundo} --marduk {cidade}` sem travar a interface. O
 `--marduk` e obrigatorio na forma padrao: sem ele o EET nao sabe
 que o caminho da cidade nao e o binario dele.
 
-Na CLI, `--bin` assenta a cidade no mundo, `--centro x,z` forca o
-centro em metros do mundo, `--estilo` aceita mesopotamico, vila, deserto
+Na CLI, `--bin` assenta capital, cidades, vilas, aldeias e povoados
+pelos sitios viaveis do mundo, `--centro x,z` forca o centro da
+capital em metros do mundo, `--estilo` aceita mesopotamico, vila, deserto
 e costeiro mudando paleta e telhado, `--nucleos` aceita 1/8, 1/4, 1/2,
 todos ou um numero e reexecuta sob `taskset` com `OMP_NUM_THREADS`,
 `--saida` escolhe a pasta e `--dados` a tabela de pesos.
@@ -163,16 +177,19 @@ Gerada em `saida/` por padrao, ou na pasta de `--saida`, fora do
 versionamento:
 
 - `cidade.obj` e `cidade.mtl`: LOD0, normal por face, material por nome.
-- `cidade-lod1.obj` e `cidade-lod1.mtl`: LOD1 da mesma cidade.
+- `cidade-lod1.obj` e `cidade-lod1.mtl`: LOD1 dos mesmos assentamentos.
 - `cidade.bin` e `cidade-lod1.bin`: binario MARDUK03 para o EET.
 - `manifesto.json`: semente, versao e hash dos dados, hash da malha,
-  determinismo, contagens, transposicao, conectividade, auditoria,
-  instancias, estilo, nucleos aplicados e total e lotes rejeitados pelo
-  terreno. Com mundo, soma `coordenadas` igual a `mundo_enki`,
-  `centro_mundo_x`, `centro_mundo_z`, `cota_base_m`, `mundo_arquivo`,
-  `mundo_chave` como texto hexadecimal de 16 digitos, seguro em
-  JSON acima do i64, `mundo_grade`, `mundo_m` e `mar_m`. Sem mundo,
-  `coordenadas` e `local`.
+  determinismo, contagens somadas, transposicao, conectividade,
+  auditoria, instancias, estilo, nucleos aplicados e total, lotes
+  rejeitados pelo terreno, `quantidade_assentamentos` e a lista
+  `assentamentos` com nome, tipo, terreno, centro, cota, raio, objetos
+  e casas de cada um, capital primeiro. Com mundo, soma `coordenadas`
+  igual a `mundo_enki`, `centro_mundo_x`, `centro_mundo_z` e
+  `cota_base_m` da capital, `mundo_arquivo`, `mundo_chave` como texto
+  hexadecimal de 16 digitos, seguro em JSON acima do i64,
+  `mundo_grade`, `mundo_m` e `mar_m`. Sem mundo, `coordenadas` e
+  `local` e a lista tem a cidade local so.
 - `validacao.csv`: peso, custo e observados por arquetipo.
 
 Formato, coordenadas, materiais e LOD estao contratados em
@@ -182,12 +199,13 @@ RNG por objeto e conectividade, esta em `docs/DESENHO.md`.
 ## Limites honestos
 
 - A escolha de sitio enxerga o mundo amostrado em ate 1024 por lado e
-  um retalho fino ao redor do centro. Detalhe menor que a celula
+  um retalho fino ao redor de cada centro. Detalhe menor que a celula
   amostrada nao entra na nota do sitio, entra na rejeicao de lote.
-- Dentro da muralha a cidade assenta numa plataforma na cota base, com
-  transicao suave de 48 m para o terreno real fora dela. Nao e terraco
-  acompanhando cada curva do terreno, e o canal interno nao se liga
-  sozinho ao rio do Enki.
+- Cada assentamento assenta numa plataforma na cota base dele, com
+  transicao suave para o terreno real na borda da pegada. Nao e terraco
+  acompanhando cada curva do terreno, o canal interno de capital e
+  cidade nao se liga sozinho ao rio do Enki e ainda nao ha estrada
+  ligando um assentamento ao outro.
 - Grade de avenidas regular, sem tensor field, Voronoi ou subdivisao
   formal de quarteirao. Rua tem fita na malha e grafo seguindo ponte e
   cais.

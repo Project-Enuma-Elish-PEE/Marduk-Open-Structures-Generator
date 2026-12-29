@@ -69,8 +69,14 @@ fn estilo_por_nome(nome: &str) -> Option<Estilo> {
     }
 }
 
-#[derive(Default)]
-struct Mesh { v: Vec<[f32;3]>, t: Vec<([u32;3],usize)>, instancias: BTreeMap<&'static str,u64> }
+#[derive(Default, Clone)]
+struct Mesh {
+    v: Vec<[f32;3]>,
+    t: Vec<([u32;3],usize)>,
+    instancias: BTreeMap<&'static str,u64>,
+    // Grupos OBJ por assentamento: nome e indice da primeira face.
+    grupos: Vec<(String,usize)>,
+}
 impl Mesh {
     fn vert(&mut self, p:[f32;3]) -> u32 { self.v.push(p); (self.v.len()-1) as u32 }
     fn tri(&mut self, a:u32,b:u32,c:u32,m:Mat) { self.t.push(([a,b,c],mat_id(m))); }
@@ -86,6 +92,18 @@ impl Mesh {
         for i in 1..ids.len()-1 { self.tri(ids[0],ids[i+1],ids[i],m); }
     }
     fn conta(&mut self, nome:&'static str) { *self.instancias.entry(nome).or_default()+=1; }
+    // Junta a malha de um assentamento na malha do mundo, com grupo OBJ.
+    fn anexar(&mut self, outra:&Mesh, grupo:&str) {
+        let base=self.v.len() as u32;
+        self.grupos.push((grupo.to_string(),self.t.len()));
+        self.v.extend_from_slice(&outra.v);
+        for (t,mat) in &outra.t {
+            self.t.push(([t[0]+base,t[1]+base,t[2]+base],*mat));
+        }
+        for (nome,n) in &outra.instancias {
+            *self.instancias.entry(nome).or_default()+=n;
+        }
+    }
 }
 
 // Transformacao local com rotacao de quartos de volta. Frente local e +z:
@@ -422,13 +440,50 @@ struct Sitio {
     centro_x: f32,
     centro_z: f32,
     cota: f32,
-    mundo: MundoInfo,
-    amostra: Amostra,
+    mundo: std::rc::Rc<MundoInfo>,
+    amostra: std::rc::Rc<Amostra>,
     retalho: Retalho,
+}
+// Perfil por tipo de assentamento: raio da pegada, transicao da
+// plataforma para o terreno real e o que de monumental nasce. Capital e
+// cidade tem muralha, canal e monumentos; vila guarda o zigurate;
+// aldeia e povoado sao recorte menor, sem muralha, casa tamanho real.
+#[derive(Clone, Copy)]
+struct Perfil {
+    raio: f32,
+    trans_inicio: f32,
+    trans_fim: f32,
+    muralha: bool,
+    monumental: bool,
+    zigurate: bool,
+    canal: bool,
+    densidade: f32,
+}
+impl Perfil {
+    fn por_tipo(tipo: &str) -> Perfil {
+        match tipo {
+            "capital" => Perfil { raio: 160.0, trans_inicio: 104.0,
+                trans_fim: 152.0, muralha: true, monumental: true,
+                zigurate: true, canal: true, densidade: 1.0 },
+            "cidade" => Perfil { raio: 128.0, trans_inicio: 104.0,
+                trans_fim: 128.0, muralha: true, monumental: true,
+                zigurate: true, canal: true, densidade: 0.68 },
+            "vila" => Perfil { raio: 80.0, trans_inicio: 48.0,
+                trans_fim: 80.0, muralha: false, monumental: false,
+                zigurate: true, canal: false, densidade: 0.52 },
+            "aldeia" => Perfil { raio: 56.0, trans_inicio: 34.0,
+                trans_fim: 56.0, muralha: false, monumental: false,
+                zigurate: false, canal: false, densidade: 0.65 },
+            _ => Perfil { raio: 40.0, trans_inicio: 24.0,
+                trans_fim: 40.0, muralha: false, monumental: false,
+                zigurate: false, canal: false, densidade: 0.85 },
+        }
+    }
 }
 struct Contexto {
     estilo: Estilo,
     sitio: Option<Sitio>,
+    perfil: Perfil,
 }
 impl Contexto {
     fn base(&self) -> f32 {
@@ -495,9 +550,10 @@ impl Sitio {
     }
 }
 
-fn transicao(x: f32, z: f32) -> f64 {
+fn transicao(x: f32, z: f32, perfil: &Perfil) -> f64 {
     let d = x.abs().max(z.abs()) as f64;
-    let t = ((d - 104.0) / 48.0).clamp(0.0, 1.0);
+    let largura = (perfil.trans_fim - perfil.trans_inicio).max(1.0) as f64;
+    let t = ((d - perfil.trans_inicio as f64) / largura).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 fn altura_terreno(x: f32, z: f32, ctx: &Contexto) -> f64 {
@@ -505,7 +561,7 @@ fn altura_terreno(x: f32, z: f32, ctx: &Contexto) -> f64 {
         None => altura_analitica(x, z),
         Some(s) => {
             let real = s.altura_real(s.centro_x + x, s.centro_z + z) as f64;
-            let t = transicao(x, z);
+            let t = transicao(x, z, &ctx.perfil);
             s.cota as f64 * (1.0 - t) + real * t
         }
     }
@@ -515,7 +571,7 @@ fn altura_terreno(x: f32, z: f32, ctx: &Contexto) -> f64 {
 fn altura_chao(x: f32, z: f32, ctx: &Contexto) -> f32 {
     let y = altura_terreno(x, z, ctx) as f32;
     if let Some(s) = &ctx.sitio {
-        let t = transicao(x, z) as f32;
+        let t = transicao(x, z, &ctx.perfil) as f32;
         if t > 0.0 {
             let agua = s.agua_real(s.centro_x + x, s.centro_z + z);
             if agua > y {
@@ -689,23 +745,23 @@ fn ler_retalho(path: &Path, info: &MundoInfo, centro_x: f32, centro_z: f32)
                  passo_m, altura, agua, rio, mascara })
 }
 
-// Escolha de sitio sobre a grade amostrada: janela do tamanho da cidade,
-// estatistica por imagem integral, custo de declive do Fortran raster_custo
-// na grade amostrada inteira. Candidato bom e plano, seco, rio baixo,
-// temperatura e umidade de gente morando, com agua por perto sem estar
-// dentro dela. Deterministico: mesmo mundo e mesma semente, mesmo sitio.
-fn escolher_sitio(info: &MundoInfo, amostra: &Amostra, semente: u64,
-                  manual: Option<(f32, f32)>) -> Result<(f32, f32), String> {
-    if let Some((x, z)) = manual {
-        let margem = 112.0;
-        if x < margem || z < margem
-            || x > info.mundo_m - margem || z > info.mundo_m - margem {
-            return Err(format!(
-                "centro manual {x:.0},{z:.0} fora da faixa util do mundo de {:.0} m (margem de {margem:.0} m para a muralha)",
-                info.mundo_m));
-        }
-        return Ok((x, z));
-    }
+// Escolha de sitios sobre a grade amostrada: janela do tamanho da
+// cidade, estatistica por imagem integral, custo de declive do Fortran
+// raster_custo na grade amostrada inteira. Candidato bom e plano, seco,
+// rio baixo, temperatura e umidade de gente morando, com agua por perto
+// sem estar dentro dela. O terreno de cada candidato sai das mesmas
+// estatisticas e manda na forma do assentamento. Deterministico: mesmo
+// mundo e mesma semente, mesmos assentamentos.
+struct Candidato {
+    nota: f64,
+    cx: f32,
+    cz: f32,
+    fracao_seca: f64,
+    terreno: &'static str,
+    orientacao: f32,
+}
+fn candidatos_sitio(info: &MundoInfo, amostra: &Amostra, semente: u64)
+    -> Vec<Candidato> {
     let sn = amostra.sn;
     let alt64: Vec<f64> = amostra.altura.iter().map(|v| *v as f64).collect();
     let (mut decl, mut curv, mut custo) =
@@ -747,8 +803,10 @@ fn escolher_sitio(info: &MundoInfo, amostra: &Amostra, semente: u64,
     };
     let r = ((120.0 / amostra.celula).ceil() as usize).max(2);
     let r_agua = ((450.0 / amostra.celula).ceil() as usize).max(r + 1);
-    let margem_m = if info.mundo_m >= 700.0 { 150.0 } else { 118.0 };
-    let mut candidatos: Vec<(f64, f32, f32, f64)> = Vec::new();
+    // Margem minima de candidato e a do povoado; tipo maior cobra a sua
+    // margem na selecao, rebaixando ou descartando quem nao cabe.
+    let margem_m = 48.0f32.min(info.mundo_m / 4.0);
+    let mut candidatos: Vec<Candidato> = Vec::new();
     for j in 0..sn {
         for i in 0..sn {
             let (cx, cz) = (i as f32 * amostra.celula, j as f32 * amostra.celula);
@@ -796,40 +854,303 @@ fn escolher_sitio(info: &MundoInfo, amostra: &Amostra, semente: u64,
             // Desempate minusculo pela semente, sem trocar sitio bom por ruim.
             nota += 0.002 * ((splitmix(semente ^ (i as u64) << 20 ^ j as u64)
                 >> 40) as f64 / (1u64 << 24) as f64);
-            candidatos.push((nota, cx, cz, fracao_seca));
+            // Terreno: montanha alta ou acidentada, rio com campo de rio
+            // na janela, costa com agua de verdade perto (janela curta,
+            // para rio longe nao virar costa) e cota baixa, vale com
+            // desvio moderado, planicie no resto.
+            let r_perto = ((200.0 / amostra.celula).ceil() as usize).max(2);
+            let pi0 = i.saturating_sub(r_perto);
+            let pi1 = (i + r_perto + 1).min(sn);
+            let pj0 = j.saturating_sub(r_perto);
+            let pj1 = (j + r_perto + 1).min(sn);
+            let fracao_agua_perto = soma(&ii_agua, pi0, pj0, pi1, pj1)
+                / ((pi1 - pi0) * (pj1 - pj0)) as f64;
+            let terreno = if media > info.mar_m as f64 + 65.0 || desvio > 9.0 {
+                "montanha"
+            } else if rio_medio > 0.020 || amostra.rio[k] > 0.08 {
+                "rio"
+            } else if fracao_agua_perto > 0.04
+                && media < info.mar_m as f64 + 14.0 {
+                "costa"
+            } else if desvio > 3.0 {
+                "vale"
+            } else {
+                "planicie"
+            };
+            // Orientacao ao longo da curva de nivel: perpendicular ao
+            // gradiente da altura, que e a direcao da costa, do rio e
+            // do vale. Gradiente fraco cai no angulo da semente.
+            let passo = 2usize;
+            let gx = (amostra.altura[j * sn + (i + passo).min(sn - 1)]
+                - amostra.altura[j * sn + i.saturating_sub(passo)]) as f64;
+            let gz = (amostra.altura[(j + passo).min(sn - 1) * sn + i]
+                - amostra.altura[j.saturating_sub(passo) * sn + i]) as f64;
+            let orientacao = if gx * gx + gz * gz > 0.25 {
+                gx.atan2(-gz) as f32
+            } else {
+                let mut rng = Rng(splitmix(semente ^ (i as u64) << 20 ^ j as u64));
+                rng.f() * std::f32::consts::TAU
+            };
+            candidatos.push(Candidato { nota, cx, cz, fracao_seca,
+                                        terreno, orientacao });
         }
     }
-    if candidatos.is_empty() {
-        return Err("nenhum sitio seco encontrado no mundo; tente --centro manual".into());
-    }
-    for limiar in [0.98, 0.95, 0.90, 0.85, 0.75] {
-        let melhor = candidatos.iter()
-            .filter(|c| c.3 >= limiar)
-            .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-        if let Some((nota, cx, cz, fracao)) = melhor {
-            eprintln!("sitio escolhido: centro {cx:.0},{cz:.0} nota {nota:.3} fracao seca {fracao:.3}");
-            return Ok((*cx, *cz));
-        }
-    }
-    Err("nenhum sitio seco o bastante no mundo; tente --centro manual".into())
+    candidatos.sort_by(|a, b| b.nota.partial_cmp(&a.nota)
+        .unwrap_or(std::cmp::Ordering::Equal));
+    candidatos
 }
 
-fn montar_sitio(path: &Path, semente: u64, manual: Option<(f32, f32)>)
+// Plano de assentamentos do mundo: capital no melhor sitio, ou no centro
+// manual, e os demais espalhados por grade sobre o mundo inteiro, um por
+// celula quando da, com espacamento minimo sem transposicao. Quantidade
+// escala com o lado do mundo e tem teto por desempenho. Tipo maior vai
+// para sitio de nota maior; conflito de espacamento ou de margem
+// rebaixa o tipo ate caber, ou descarta o assentamento.
+struct Plano {
+    nome: String,
+    tipo: &'static str,
+    terreno: &'static str,
+    cx: f32,
+    cz: f32,
+    raio: f32,
+    orientacao: f32,
+}
+fn nome_assentamento(semente: u64, indice: usize, usados: &mut BTreeSet<String>)
+    -> String {
+    const INICIOS: [&str; 20] = ["Ur", "Eri", "Nip", "Lag", "Kish", "Aka",
+        "Bab", "Sip", "Mar", "Isin", "Um", "Gir", "Adab", "Shur", "Esh",
+        "Dil", "Mag", "Mel", "Awa", "Kut"];
+    const FINS: [&str; 20] = ["uk", "du", "pur", "ash", "kad", "lon",
+        "par", "ri", "sin", "ma", "su", "dab", "pak", "nun", "mun",
+        "ha", "an", "ta", "ki", "ra"];
+    let mut sal = 0u64;
+    loop {
+        let h = splitmix(semente ^ (indice as u64).wrapping_mul(0x9e3779b97f4a7c15)
+            ^ sal.wrapping_mul(0xbf58476d1ce4e5b9));
+        let nome = format!("{}{}", INICIOS[(h % 20) as usize],
+                           FINS[((h >> 8) % 20) as usize]);
+        if usados.insert(nome.clone()) {
+            return nome;
+        }
+        sal += 1;
+    }
+}
+fn tipos_do_mundo(alvo: usize) -> Vec<&'static str> {
+    let mut tipos = vec!["capital"];
+    if alvo <= 1 {
+        return tipos;
+    }
+    let cidades = if alvo >= 6 { (alvo / 8).max(1) } else { 0 };
+    let vilas = (alvo / 4).max(if alvo >= 4 { 1 } else { 0 });
+    let aldeias = alvo / 3;
+    let povoados = alvo - 1 - cidades - vilas - aldeias;
+    tipos.extend(std::iter::repeat("cidade").take(cidades));
+    tipos.extend(std::iter::repeat("vila").take(vilas));
+    tipos.extend(std::iter::repeat("aldeia").take(aldeias));
+    tipos.extend(std::iter::repeat("povoado").take(povoados));
+    tipos
+}
+fn rebaixar(tipo: &str) -> Option<&'static str> {
+    match tipo {
+        "cidade" => Some("vila"),
+        "vila" => Some("aldeia"),
+        "aldeia" => Some("povoado"),
+        _ => None,
+    }
+}
+fn plano_assentamentos(info: &MundoInfo, amostra: &Amostra, semente: u64,
+                       manual: Option<(f32, f32)>)
+    -> Result<Vec<Plano>, String> {
+    let alvo = ((info.mundo_m / 480.0).round() as usize).clamp(1, 32);
+    let tipos = tipos_do_mundo(alvo);
+    let candidatos = candidatos_sitio(info, amostra, semente);
+    if candidatos.is_empty() && manual.is_none() {
+        return Err("nenhum sitio seco encontrado no mundo; tente --centro manual".into());
+    }
+    // Capital: centro manual forcado, ou melhor nota com fracao seca alta
+    // e margem para a pegada inteira dentro do mundo.
+    let (capital, resto): (Plano, Vec<&Candidato>) = if let Some((x, z)) = manual {
+        let margem = 112.0;
+        if x < margem || z < margem
+            || x > info.mundo_m - margem || z > info.mundo_m - margem {
+            return Err(format!(
+                "centro manual {x:.0},{z:.0} fora da faixa util do mundo de {:.0} m (margem de {margem:.0} m para a muralha)",
+                info.mundo_m));
+        }
+        let perto = candidatos.iter()
+            .min_by(|a, b| {
+                let da = (a.cx - x).powi(2) + (a.cz - z).powi(2);
+                let db = (b.cx - x).powi(2) + (b.cz - z).powi(2);
+                da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+            });
+        let (terreno, orientacao) = perto
+            .map(|c| (c.terreno, c.orientacao))
+            .unwrap_or(("planicie", 0.0));
+        (Plano { nome: String::new(), tipo: "capital", terreno,
+                 cx: x, cz: z, raio: Perfil::por_tipo("capital").raio,
+                 orientacao },
+         candidatos.iter().collect())
+    } else {
+        let margem = 166.0f32.min(info.mundo_m / 2.0 - 4.0);
+        let mut escolhido = None;
+        for limiar in [0.98, 0.95, 0.90, 0.85, 0.75] {
+            escolhido = candidatos.iter().find(|c| {
+                c.fracao_seca >= limiar
+                    && c.cx >= margem && c.cz >= margem
+                    && c.cx <= info.mundo_m - margem
+                    && c.cz <= info.mundo_m - margem
+            });
+            if escolhido.is_some() {
+                break;
+            }
+        }
+        let Some(c) = escolhido else {
+            return Err("nenhum sitio seco o bastante no mundo; tente --centro manual".into());
+        };
+        eprintln!("sitio da capital: centro {:.0},{:.0} nota {:.3} fracao seca {:.3} terreno {}",
+                  c.cx, c.cz, c.nota, c.fracao_seca, c.terreno);
+        (Plano { nome: String::new(), tipo: "capital", terreno: c.terreno,
+                 cx: c.cx, cz: c.cz, raio: Perfil::por_tipo("capital").raio,
+                 orientacao: c.orientacao },
+         candidatos.iter().collect())
+    };
+    // Demais assentamentos: grade sobre o mundo, melhor candidato de cada
+    // celula respeitando espacamento da capital e dos ja escolhidos.
+    // Sem candidato na celula, o preenchimento global completa a conta
+    // com espacamento relaxado, nunca com transposicao.
+    let distancia = |a: (f32, f32), b: (f32, f32)| {
+        ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt()
+    };
+    let espacamento = (info.mundo_m / 17.0).clamp(150.0, 240.0);
+    let mut escolhidos: Vec<&Candidato> = Vec::new();
+    let aceita = |c: &Candidato, escolhidos: &[&Candidato],
+                  da_capital: f32, entre: f32, fracao_min: f64| -> bool {
+        c.fracao_seca >= fracao_min
+            && distancia((c.cx, c.cz), (capital.cx, capital.cz)) >= da_capital
+            && escolhidos.iter().all(|o| {
+                distancia((c.cx, c.cz), (o.cx, o.cz)) >= entre
+            })
+    };
+    let lado_grade = (alvo as f32).sqrt().ceil() as usize;
+    let celula_grade = info.mundo_m / lado_grade.max(1) as f32;
+    // Uma celula por vez, sempre a que fica mais longe do que ja foi
+    // escolhido, com a nota desempatando: assentamento no mundo inteiro,
+    // nao so na regiao de nota alta.
+    let mut celulas_usadas: BTreeSet<(usize, usize)> = BTreeSet::new();
+    while escolhidos.len() + 1 < alvo {
+        let mut melhor: Option<(f64, (usize, usize), &Candidato)> = None;
+        for gj in 0..lado_grade {
+            for gi in 0..lado_grade {
+                if celulas_usadas.contains(&(gi, gj)) {
+                    continue;
+                }
+                // Entre os melhores da celula, vence quem combina nota,
+                // distancia do que ja foi escolhido e terreno novo:
+                // costa, rio, vale e montanha tambem ganham assentamento.
+                let mut examinados = 0;
+                for c in resto.iter().filter(|c| {
+                    (c.cx / celula_grade) as usize == gi
+                        && (c.cz / celula_grade) as usize == gj
+                        && aceita(c, &escolhidos, 340.0, espacamento, 0.75)
+                }) {
+                    examinados += 1;
+                    if examinados > 40 {
+                        break;
+                    }
+                    let longe = escolhidos.iter()
+                        .map(|o| distancia((c.cx, c.cz), (o.cx, o.cz)))
+                        .fold(distancia((c.cx, c.cz),
+                                        (capital.cx, capital.cz)),
+                              f32::min) as f64;
+                    let terreno_novo = c.terreno != capital.terreno
+                        && escolhidos.iter().all(|o| o.terreno != c.terreno);
+                    let pontuacao = longe + c.nota * 30.0
+                        + if terreno_novo { 150.0 } else { 0.0 };
+                    if melhor.map(|(p, _, _)| pontuacao > p).unwrap_or(true) {
+                        melhor = Some((pontuacao, (gi, gj), c));
+                    }
+                }
+            }
+        }
+        let Some((_, celula, c)) = melhor else {
+            break;
+        };
+        celulas_usadas.insert(celula);
+        escolhidos.push(c);
+    }
+    for (da_capital, entre, fracao_min) in
+        [(340.0, espacamento, 0.75), (300.0, 190.0, 0.70), (262.0, 150.0, 0.65)] {
+        if escolhidos.len() + 1 >= alvo {
+            break;
+        }
+        for c in &resto {
+            if escolhidos.len() + 1 >= alvo {
+                break;
+            }
+            if aceita(c, &escolhidos, da_capital, entre, fracao_min) {
+                escolhidos.push(c);
+            }
+        }
+    }
+    // Tipo por nota: quem tem sitio melhor ganha assentamento maior,
+    // com penalidade para sitio colado na capital.
+    let nota_tipo = |c: &Candidato| {
+        let d = distancia((c.cx, c.cz), (capital.cx, capital.cz)) as f64;
+        c.nota - ((900.0 - d).max(0.0) / 900.0) * 0.8
+    };
+    escolhidos.sort_by(|a, b| nota_tipo(b).partial_cmp(&nota_tipo(a))
+        .unwrap_or(std::cmp::Ordering::Equal));
+    let mut planos: Vec<Plano> = vec![capital];
+    for (i, c) in escolhidos.iter().enumerate() {
+        let tipo = tipos.get(i + 1).copied().unwrap_or("povoado");
+        planos.push(Plano { nome: String::new(), tipo, terreno: c.terreno,
+                            cx: c.cx, cz: c.cz,
+                            raio: Perfil::por_tipo(tipo).raio,
+                            orientacao: c.orientacao });
+    }
+    // Margem e espacamento final com o raio de verdade de cada tipo:
+    // rebaixa quem nao cabe, descarta povoado que ainda conflita. A
+    // capital manual fica onde foi forcada, mesmo perto da borda.
+    let mut i = 1;
+    while i < planos.len() {
+        let margem = planos[i].raio + 6.0;
+        let dentro = planos[i].cx >= margem && planos[i].cz >= margem
+            && planos[i].cx <= info.mundo_m - margem
+            && planos[i].cz <= info.mundo_m - margem;
+        let conflita = planos.iter().enumerate().any(|(j, o)| {
+            j != i && distancia((planos[i].cx, planos[i].cz), (o.cx, o.cz))
+                < planos[i].raio + o.raio + 40.0
+        });
+        if dentro && !conflita {
+            i += 1;
+        } else if let Some(menor) = rebaixar(planos[i].tipo) {
+            planos[i].tipo = menor;
+            planos[i].raio = Perfil::por_tipo(menor).raio;
+        } else {
+            planos.remove(i);
+        }
+    }
+    let mut usados = BTreeSet::new();
+    for (i, plano) in planos.iter_mut().enumerate() {
+        plano.nome = nome_assentamento(semente, i, &mut usados);
+    }
+    Ok(planos)
+}
+
+// Sitio de um assentamento: retalho fino e cota base mediana do terreno
+// seco dentro do raio, nunca abaixo de mar mais 1,2 m.
+fn montar_sitio(path: &Path, info: &std::rc::Rc<MundoInfo>,
+                amostra: &std::rc::Rc<Amostra>, plano: &Plano)
     -> Result<Sitio, String> {
-    let (info, amostra) = ler_mundo(path)?;
-    eprintln!("mundo {} grade {} lado {:.0} m mar {:.2} m amostra {}x{} celula {:.2} m",
-              info.arquivo, info.grade, info.mundo_m, info.mar_m,
-              amostra.sn, amostra.sn, amostra.celula);
-    let (centro_x, centro_z) = escolher_sitio(&info, &amostra, semente, manual)?;
-    let retalho = ler_retalho(path, &info, centro_x, centro_z)?;
-    // Cota base: mediana do terreno seco dentro da muralha, nunca abaixo
-    // de mar mais 1,2 m. Plataforma assenta nela e a fundacao desce dela.
+    let retalho = ler_retalho(path, info, plano.cx, plano.cz)?;
+    let alcance = plano.raio.min(100.0);
     let mut alturas: Vec<f32> = Vec::new();
     for rj in 0..retalho.nz {
         for ri in 0..retalho.nx {
             let wx = retalho.x0 + ri as f32 * retalho.passo_m;
             let wz = retalho.z0 + rj as f32 * retalho.passo_m;
-            if (wx - centro_x).abs() > 100.0 || (wz - centro_z).abs() > 100.0 {
+            if (wx - plano.cx).abs() > alcance
+                || (wz - plano.cz).abs() > alcance {
                 continue;
             }
             let k = rj * retalho.nx + ri;
@@ -846,9 +1167,39 @@ fn montar_sitio(path: &Path, semente: u64, manual: Option<(f32, f32)>)
         alturas[alturas.len() / 2]
     };
     let cota = mediana.max(info.mar_m + 1.2);
-    eprintln!("sitio assentado: centro {centro_x:.1},{centro_z:.1} cota base {cota:.2} m retalho {}x{} passo {:.2} m",
-              retalho.nx, retalho.nz, retalho.passo_m);
-    Ok(Sitio { centro_x, centro_z, cota, mundo: info, amostra, retalho })
+    Ok(Sitio { centro_x: plano.cx, centro_z: plano.cz, cota,
+               mundo: info.clone(), amostra: amostra.clone(), retalho })
+}
+
+// Forma do assentamento pelo terreno: costa, rio e vale alongam ao longo
+// da curva de nivel, montanha compacta e mais alta, planicie redonda com
+// rotacao da semente. Capital fica redonda e sem rotacao, como sempre.
+fn forma_assentamento(plano: &Plano, semente: u64, indice: usize)
+    -> (f32, f32, f32, f32) {
+    if plano.tipo == "capital" {
+        return (1.0, 1.0, 0.0, 1.0);
+    }
+    let mut rng = Rng(splitmix(semente
+        ^ (indice as u64).wrapping_mul(0x9e3779b97f4a7c15) ^ 0x666f726d61));
+    match plano.terreno {
+        "costa" | "rio" => (1.32, 0.80, plano.orientacao, 1.0),
+        "vale" => (1.28, 0.85, plano.orientacao, 1.0),
+        "montanha" => (0.84, 0.84, rng.f() * std::f32::consts::TAU, 1.28),
+        _ => (1.0, 1.0, rng.f() * std::f32::consts::TAU, 1.0),
+    }
+}
+fn transformar(mesh: &mut Mesh, plano: &Plano, cota: f32,
+               forma: (f32, f32, f32, f32)) {
+    let (sx, sz, rot, altura) = forma;
+    let (cos, sin) = (rot.cos(), rot.sin());
+    for v in &mut mesh.v {
+        let (x, z) = (v[0] * sx, v[2] * sz);
+        v[0] = plano.cx + cos * x - sin * z;
+        v[2] = plano.cz + sin * x + cos * z;
+        if v[1] > cota {
+            v[1] = cota + (v[1] - cota) * altura;
+        }
+    }
 }
 
 // Mundo fixture pequeno no formato real, para validar sem depender de um
@@ -965,11 +1316,18 @@ struct Geracao {
     objs: Vec<Objeto>,
     custo_medio: f64,
     lotes_rejeitados_terreno: usize,
+    hashes: BTreeSet<u64>,
 }
-fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto)->Geracao {
+// Gera um assentamento em coordenadas locais, origem no centro. Quem
+// chama transforma para o mundo. hashes_iniciais traz as casas dos
+// assentamentos anteriores: nenhuma casa igual no mundo inteiro, e o
+// LOD1 do mesmo assentamento recebe os mesmos iniciais do LOD0.
+fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto,
+         hashes_iniciais:&BTreeSet<u64>)->Geracao {
     let mut m=Mesh::default(); let mut objs=Vec::new();
     let base=ctx.base();
-    let ext=if ctx.sitio.is_some(){160.0f32}else{128.0f32};
+    let perfil=ctx.perfil;
+    let ext=if ctx.sitio.is_some(){(perfil.raio/8.0).ceil()*8.0}else{128.0f32};
     let n=129usize; let mut alt=vec![0f64;n*n];
     for j in 0..n { for i in 0..n {
         alt[j*n+i]=altura_terreno(-128.0+i as f32*2.0,-128.0+j as f32*2.0,ctx); } }
@@ -988,13 +1346,13 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto)->Geracao {
     let celulas=(ext*2.0/8.0) as i32;
     for j in 0..celulas { for i in 0..celulas {
         let x=-ext+i as f32*8.0; let z=-ext+j as f32*8.0;
-        if (z+4.0-CANAL_Z).abs()<8.0 && x.abs()<132.0 { continue; }
+        if perfil.canal && (z+4.0-CANAL_Z).abs()<8.0 && x.abs()<132.0 { continue; }
         let mut mat=if splitmix((i as u64)*131+(j as u64)*17+semente)%11==0 {Mat::Areia} else {Mat::Grama};
         if ctx.estilo.nome=="deserto" && mat==Mat::Grama
             && splitmix((i as u64)*71+(j as u64)*37+semente)%3!=0 { mat=Mat::Areia; }
         if let Some(s)=&ctx.sitio {
             let (cx,cz)=(x+4.0,z+4.0);
-            if cx.abs().max(cz.abs())>104.0 {
+            if cx.abs().max(cz.abs())>perfil.trans_inicio {
                 let h=s.altura_real(s.centro_x+cx,s.centro_z+cz);
                 let a=s.agua_real(s.centro_x+cx,s.centro_z+cz);
                 if a>h+0.05 { mat=Mat::Agua; }
@@ -1005,8 +1363,9 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto)->Geracao {
                [x+8.0,altura_chao(x+8.0,z+8.0,ctx)-0.05,z+8.0],
                [x,altura_chao(x,z+8.0,ctx)-0.05,z+8.0],mat); } }
     // Canal interno continua, assentado na cota base: leito, agua plana e
-    // cais de pedra dos dois lados, sempre relativos a plataforma.
-    for i in 0..32 { let x=-128.0+i as f32*8.0;
+    // cais de pedra dos dois lados, sempre relativos a plataforma. So
+    // capital e cidade tem canal; assentamento menor nao.
+    for i in 0..if perfil.canal{32}else{0} { let x=-128.0+i as f32*8.0;
         m.quad([x,base-0.68,CANAL_Z-7.0],[x+8.0,base-0.68,CANAL_Z-7.0],
                [x+8.0,base-0.68,CANAL_Z+7.0],[x,base-0.68,CANAL_Z+7.0],Mat::Pedra);
         m.quad([x,base-0.42,CANAL_Z-6.4],[x+8.0,base-0.42,CANAL_Z-6.4],
@@ -1022,38 +1381,62 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto)->Geracao {
     }
     // Ruas: avenidas a cada 24 m, sem avenida dentro do canal. Passeio do
     // cais dos dois lados e estrada saindo pelos quatro portoes.
+    let limite=if perfil.muralha{104.0f32}else{ext};
     for k in -4..=4 { let c=k as f32*24.0;
-        let ponte=[-48.0,0.0,48.0].contains(&c);
-        let sul=if c==0.0{-ext}else{-104.0};
-        let norte=if c==0.0{ext}else{104.0};
-        faixa_rua_y(&mut m,c,sul,c,if ponte{CANAL_Z-12.5}else{CANAL_Z-7.0},5.5,Mat::Areia,0.05,ctx);
-        faixa_rua_y(&mut m,c,if ponte{CANAL_Z+12.5}else{CANAL_Z+7.0},c,norte,5.5,Mat::Areia,0.05,ctx);
-        if (c-CANAL_Z).abs()>1.0 {
-            let oeste=if c==0.0{-ext}else{-104.0};
-            let leste=if c==0.0{ext}else{104.0};
+        if c.abs()>ext-4.0 { continue; }
+        let ponte=perfil.canal && [-48.0,0.0,48.0].contains(&c);
+        let sul=if c==0.0{-ext}else{-limite};
+        let norte=if c==0.0{ext}else{limite};
+        if perfil.canal {
+            faixa_rua_y(&mut m,c,sul,c,if ponte{CANAL_Z-12.5}else{CANAL_Z-7.0},5.5,Mat::Areia,0.05,ctx);
+            faixa_rua_y(&mut m,c,if ponte{CANAL_Z+12.5}else{CANAL_Z+7.0},c,norte,5.5,Mat::Areia,0.05,ctx);
+        } else {
+            faixa_rua_y(&mut m,c,sul,c,norte,5.5,Mat::Areia,0.05,ctx);
+        }
+        if (c-CANAL_Z).abs()>1.0 || !perfil.canal {
+            let oeste=if c==0.0{-ext}else{-limite};
+            let leste=if c==0.0{ext}else{limite};
             faixa_rua_y(&mut m,oeste,c,leste,c,5.5,Mat::Areia,0.035,ctx);
         }
     }
-    faixa_rua_y(&mut m,-104.0,CANAL_Z-10.5,104.0,CANAL_Z-10.5,6.0,Mat::Pedra,0.065,ctx);
-    faixa_rua_y(&mut m,-104.0,CANAL_Z+12.0,104.0,CANAL_Z+12.0,6.0,Mat::Pedra,0.065,ctx);
-    // Praca do zigurate e adro do palacio.
-    m.quad([-29.0,base+0.015,-29.0],[29.0,base+0.015,-29.0],
-           [29.0,base+0.015,29.0],[-29.0,base+0.015,29.0],Mat::Pedra);
-    m.quad([-74.0,base+0.015,-74.0],[-46.0,base+0.015,-74.0],
-           [-46.0,base+0.015,-46.0],[-74.0,base+0.015,-46.0],Mat::Pedra);
-    let mut hashes=BTreeSet::new();
+    if perfil.canal {
+        faixa_rua_y(&mut m,-104.0,CANAL_Z-10.5,104.0,CANAL_Z-10.5,6.0,Mat::Pedra,0.065,ctx);
+        faixa_rua_y(&mut m,-104.0,CANAL_Z+12.0,104.0,CANAL_Z+12.0,6.0,Mat::Pedra,0.065,ctx);
+    }
+    // Praca do zigurate, ou pracinha do assentamento menor, e adro do
+    // palacio onde ha palacio.
+    let praca=if perfil.zigurate{29.0}else{perfil.raio*0.32};
+    m.quad([-praca,base+0.015,-praca],[praca,base+0.015,-praca],
+           [praca,base+0.015,praca],[-praca,base+0.015,praca],Mat::Pedra);
+    if perfil.monumental {
+        m.quad([-74.0,base+0.015,-74.0],[-46.0,base+0.015,-74.0],
+               [-46.0,base+0.015,-46.0],[-74.0,base+0.015,-46.0],Mat::Pedra);
+    }
+    let mut hashes=hashes_iniciais.clone();
     let mut id=0u64;
     let mut lotes_rejeitados_terreno=0usize;
     let lote=|m:&mut Mesh,objs:&mut Vec<Objeto>,hashes:&mut BTreeSet<u64>,
                   id:&mut u64,rejeitados:&mut usize,cx:f32,cz:f32,rot:u8| {
         *id+=1;
-        if (cx*cx+cz*cz).sqrt()<31.0 { return; }
-        if ((cx+60.0).powi(2)+(cz+60.0).powi(2)).sqrt()<19.0 { return; }
-        if cx.abs()>90.0 || cz.abs()>92.0 { return; }
-        if [(-96.0,-96.0),(96.0,-96.0),(-96.0,96.0),(96.0,96.0),(0.0,-96.0),(0.0,96.0)]
+        let dist_centro=(cx*cx+cz*cz).sqrt();
+        let exclusao=if perfil.zigurate{31.0}else{perfil.raio*0.34};
+        if dist_centro<exclusao { return; }
+        if perfil.monumental
+            && ((cx+60.0).powi(2)+(cz+60.0).powi(2)).sqrt()<19.0 { return; }
+        if perfil.muralha {
+            if cx.abs()>90.0 || cz.abs()>92.0 { return; }
+        } else if dist_centro>perfil.raio-14.0 { return; }
+        if perfil.monumental
+            && [(-96.0,-96.0),(96.0,-96.0),(-96.0,96.0),(96.0,96.0),(0.0,-96.0),(0.0,96.0)]
             .iter().any(|(tx,tz)| (cx-tx).powi(2)+(cz-tz).powi(2) < 13.0f32.powi(2)) { return; }
+        // Densidade do perfil: assentamento menor e mais ralo, casa
+        // continua tamanho real e o vazio vira quintal e praca.
+        if perfil.densidade<1.0
+            && (splitmix(semente^(*id).wrapping_mul(0x517cc1b727220a95))%1000)
+                as f32>=perfil.densidade*1000.0 { return; }
         // Corredor das pontes livre de lote.
-        if cz>52.0 && [-48.0,0.0,48.0].iter().any(|bx| (cx-bx).abs()<9.0) { return; }
+        if perfil.canal && cz>52.0
+            && [-48.0,0.0,48.0].iter().any(|bx| (cx-bx).abs()<9.0) { return; }
         // Lote no terreno real do Enki: agua, rio, mascara fora ou declive
         // forte nao nasce, mesmo com a plataforma por cima. Contado a parte
         // das exclusoes geometricas, para o manifesto dizer o preco do sitio.
@@ -1071,7 +1454,13 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto)->Geracao {
             }
         }
         let dist=(cx*cx+cz*cz).sqrt();
-        let zona=if dist<42.0{"centro"}else if dist>82.0{"margem"}else{"residencial"};
+        // Zona escala com o assentamento menor, senao aldeia inteira
+        // cai em zona de centro e vira so mercado.
+        let (z_centro,z_margem)=if perfil.raio<160.0 {
+            (perfil.raio*0.38,perfil.raio*0.72)
+        } else { (42.0,82.0) };
+        let zona=if dist<z_centro{"centro"}
+            else if dist>z_margem{"margem"}else{"residencial"};
         let mut r=Rng(splitmix(semente^(*id).wrapping_mul(0x9e3779b9)));
         let mut tipo=escolher(pesos,zona,&mut r);
         if tipo>=2 && tipo<=5 { tipo=if r.f()<0.72{0}else{1}; }
@@ -1091,7 +1480,7 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto)->Geracao {
         for sub in 0..4 {
             let cx=gx as f32*24.0+12.0+if sub%2==0{-5.5}else{5.5};
             let cz=gz as f32*24.0+12.0+if sub<2{-5.5}else{5.5};
-            if (cz-CANAL_Z).abs()<13.0 { continue; }
+            if perfil.canal && (cz-CANAL_Z).abs()<13.0 { continue; }
             // Frente para a avenida mais proxima, alternando eixo por quadra.
             let rot=if cz>84.0 {2} else if (gx+gz+sub)%2==0 {
                 if sub<2{2}else{0}
@@ -1100,34 +1489,45 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto)->Geracao {
         }
     }}
     let mut r=Rng(splitmix(semente^0x7a69677572617465));
-    let (w,d,h,_)=zigurate(&mut m,tr(0.0,0.0,fundacao(0.0,0.0)),&mut r,lod);
-    objs.push(Objeto{tipo:"templo",x:0.0,z:0.0,w,d,hash:h,porta:(0.0,-d/2.0-2.0)});
-    let (w,d,h,desloc)=palacio(&mut m,trr(-60.0,-60.0,fundacao(-60.0,-60.0),2),&mut r,lod);
-    objs.push(Objeto{tipo:"palacio",x:-60.0,z:-60.0-desloc,w,d,hash:h,porta:(-60.0,-60.0-d/2.0-1.6)});
-    for (x,z,rot) in [(-96.0,-96.0,0u8),(96.0,-96.0,3),(-96.0,96.0,1),(96.0,96.0,2),
-                      (0.0,-96.0,0),(0.0,96.0,2)] {
-        let (w,d,h,_)=torre(&mut m,trr(x,z,fundacao(x,z),rot),&mut r,lod);
-        let (fx,fz)=trr(x,z,0.0,rot).frente();
-        objs.push(Objeto{tipo:"torre",x,z,w,d,hash:h,
-            porta:(x+fx*(w/2.0+1.4),z+fz*(d/2.0+1.4))});
+    if perfil.zigurate {
+        let (w,d,h,_)=zigurate(&mut m,tr(0.0,0.0,fundacao(0.0,0.0)),&mut r,lod);
+        objs.push(Objeto{tipo:"templo",x:0.0,z:0.0,w,d,hash:h,porta:(0.0,-d/2.0-2.0)});
     }
-    muralha(&mut m,&fundacao,lod,base);
-    objs.push(Objeto{tipo:"muro",x:0.0,z:-104.0,w:208.0,d:3.0,hash:splitmix(semente^99),porta:(0.0,-100.0)});
-    for bx in [-48.0,0.0,48.0] {
-        arco_ponte(&mut m,trr(bx,CANAL_Z,base,1),25.0,7.0,1.7,Mat::Tijolo,lod);
-        objs.push(Objeto{tipo:"ponte",x:bx,z:CANAL_Z,w:7.0,d:25.0,
-            hash:splitmix(semente^100^(bx as i64) as u64),porta:(bx,CANAL_Z-14.5)});
-    }
-    // Com sitio, a malha sai em coordenadas do mundo Enki: x e z em metros
-    // de 0 ao lado do mundo, y altura absoluta. Objetos e grafo ficam no
-    // espaco local, que e onde colisao e conectividade fazem sentido.
-    if let Some(s)=&ctx.sitio {
-        for v in &mut m.v {
-            v[0]+=s.centro_x;
-            v[2]+=s.centro_z;
+    if perfil.monumental {
+        let (w,d,h,desloc)=palacio(&mut m,trr(-60.0,-60.0,fundacao(-60.0,-60.0),2),&mut r,lod);
+        objs.push(Objeto{tipo:"palacio",x:-60.0,z:-60.0-desloc,w,d,hash:h,porta:(-60.0,-60.0-d/2.0-1.6)});
+        for (x,z,rot) in [(-96.0,-96.0,0u8),(96.0,-96.0,3),(-96.0,96.0,1),(96.0,96.0,2),
+                          (0.0,-96.0,0),(0.0,96.0,2)] {
+            let (w,d,h,_)=torre(&mut m,trr(x,z,fundacao(x,z),rot),&mut r,lod);
+            let (fx,fz)=trr(x,z,0.0,rot).frente();
+            objs.push(Objeto{tipo:"torre",x,z,w,d,hash:h,
+                porta:(x+fx*(w/2.0+1.4),z+fz*(d/2.0+1.4))});
         }
     }
-    Geracao{mesh:m,objs,custo_medio,lotes_rejeitados_terreno}
+    if perfil.muralha {
+        muralha(&mut m,&fundacao,lod,base);
+        objs.push(Objeto{tipo:"muro",x:0.0,z:-104.0,w:208.0,d:3.0,hash:splitmix(semente^99),porta:(0.0,-100.0)});
+    }
+    if perfil.canal {
+        for bx in [-48.0,0.0,48.0] {
+            arco_ponte(&mut m,trr(bx,CANAL_Z,base,1),25.0,7.0,1.7,Mat::Tijolo,lod);
+            objs.push(Objeto{tipo:"ponte",x:bx,z:CANAL_Z,w:7.0,d:25.0,
+                hash:splitmix(semente^100^(bx as i64) as u64),porta:(bx,CANAL_Z-14.5)});
+        }
+    }
+    // Recorte circular do assentamento menor que a capital: chao e rua
+    // param no raio da pegada, sem canto quadrado sobrando no terreno.
+    if ctx.sitio.is_some() && perfil.raio<160.0 {
+        let limite=perfil.raio+2.0;
+        m.t.retain(|(t,_)| {
+            let cx=(m.v[t[0] as usize][0]+m.v[t[1] as usize][0]
+                +m.v[t[2] as usize][0])/3.0;
+            let cz=(m.v[t[0] as usize][2]+m.v[t[1] as usize][2]
+                +m.v[t[2] as usize][2])/3.0;
+            cx*cx+cz*cz<=limite*limite
+        });
+    }
+    Geracao{mesh:m,objs,custo_medio,lotes_rejeitados_terreno,hashes}
 }
 
 fn casa(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8,hashes:&mut BTreeSet<u64>,estilo:&Estilo)->(f32,f32,u64,f32) {
@@ -1381,7 +1781,7 @@ fn muralha(m:&mut Mesh,fundacao:&dyn Fn(f32,f32)->f32,lod:u8,base:f32) {
     }
 }
 
-fn conectividade(objs:&[Objeto])->(usize,usize) {
+fn conectividade(objs:&[Objeto],canal:bool)->(usize,usize) {
     // Grafo de ruas de verdade: avenidas a cada 24 m, canal sem avenida,
     // travessia so pelas tres pontes, passeio do cais ligando as margens.
     let mut nos:Vec<(f32,f32)>=Vec::new();
@@ -1402,8 +1802,9 @@ fn conectividade(objs:&[Objeto])->(usize,usize) {
             let i=no(&mut nos,&mut indice,c,z);
             if let Some(a)=anterior {
                 let z_ant=nos[a].1;
-                // Cruzar o canal so onde tem ponte.
-                if !(z_ant<CANAL_Z && z>CANAL_Z && ![-48.0,0.0,48.0].contains(&c)) {
+                // Cruzar o canal so onde tem ponte; sem canal, cruza livre.
+                if !(canal && z_ant<CANAL_Z && z>CANAL_Z
+                    && ![-48.0,0.0,48.0].contains(&c)) {
                     liga(&mut adj,a,i);
                 }
             }
@@ -1501,10 +1902,8 @@ fn auditar(m:&Mesh)->(usize,usize,usize) {
 fn escrever_obj(m:&Mesh,base:&Path,estilo:&Estilo)->Result<(),String> {
     let nome_mtl=base.file_name().map(|s|s.to_string_lossy().into_owned())
         .unwrap_or_else(||"cidade".into());
-    let mut obj=format!("mtllib {nome_mtl}.mtl\n");
-    for v in &m.v { obj+=&format!("v {:.4} {:.4} {:.4}\n",v[0],v[1],v[2]); }
     // Normal por face, vertice duplicado por primitiva ja permite vn direto.
-    let mut normais=Vec::new();
+    let mut normais=Vec::with_capacity(m.t.len());
     for (t,_) in &m.t {
         let (a,b,c)=(m.v[t[0] as usize],m.v[t[1] as usize],m.v[t[2] as usize]);
         let u=[b[0]-a[0],b[1]-a[1],b[2]-a[2]]; let v=[c[0]-a[0],c[1]-a[1],c[2]-a[2]];
@@ -1512,25 +1911,56 @@ fn escrever_obj(m:&Mesh,base:&Path,estilo:&Estilo)->Result<(),String> {
         let l=(n[0]*n[0]+n[1]*n[1]+n[2]*n[2]).sqrt().max(1e-9);
         normais.push([n[0]/l,n[1]/l,n[2]/l]);
     }
-    for n in &normais { obj+=&format!("vn {:.4} {:.4} {:.4}\n",n[0],n[1],n[2]); }
-    let mut atual=None;
-    for (i,(t,mat)) in m.t.iter().enumerate() {
-        if atual!=Some(*mat){obj+=&format!("usemtl {}\n",MATS[*mat].1);atual=Some(*mat);}
-        obj+=&format!("f {}//{} {}//{} {}//{}\n",t[0]+1,i+1,t[1]+1,i+1,t[2]+1,i+1);
-    }
+    // OBJ escrito em fluxo: com muitos assentamentos a malha passa de
+    // centenas de milhares de triangulos e montar o texto inteiro numa
+    // String so custava mais que gerar.
+    let caminho_obj=base.with_extension("obj");
+    let arquivo=File::create(&caminho_obj)
+        .map_err(|e|format!("nao consegui gravar {}: {e}",caminho_obj.display()))?;
+    let mut obj=BufWriter::with_capacity(1<<20,arquivo);
+    let gravar_obj=|obj:&mut BufWriter<File>|->Result<(),String>{
+        let erro=|e:std::io::Error|format!("nao consegui gravar {}: {e}",
+                                           caminho_obj.display());
+        writeln!(obj,"mtllib {nome_mtl}.mtl").map_err(erro)?;
+        for v in &m.v {
+            writeln!(obj,"v {:.4} {:.4} {:.4}",v[0],v[1],v[2]).map_err(erro)?;
+        }
+        for n in &normais {
+            writeln!(obj,"vn {:.4} {:.4} {:.4}",n[0],n[1],n[2]).map_err(erro)?;
+        }
+        // Grupo OBJ por assentamento antes das faces dele, mesma ordem
+        // nos dois LODs. Material reabre depois do grupo.
+        let grupos: BTreeMap<usize,&str> = m.grupos.iter()
+            .map(|(nome,inicio)| (*inicio,nome.as_str())).collect();
+        let mut atual=None;
+        for (i,(t,mat)) in m.t.iter().enumerate() {
+            if let Some(grupo)=grupos.get(&i) {
+                writeln!(obj,"o {grupo}").map_err(erro)?;
+                atual=None;
+            }
+            if atual!=Some(*mat) {
+                writeln!(obj,"usemtl {}",MATS[*mat].1).map_err(erro)?;
+                atual=Some(*mat);
+            }
+            writeln!(obj,"f {}//{} {}//{} {}//{}",
+                     t[0]+1,i+1,t[1]+1,i+1,t[2]+1,i+1).map_err(erro)?;
+        }
+        obj.flush().map_err(erro)
+    };
+    gravar_obj(&mut obj)?;
     let gravar=|ext:&str,conteudo:&[u8]|->Result<(),String>{
         let caminho=base.with_extension(ext);
         fs::write(&caminho,conteudo)
             .map_err(|e|format!("nao consegui gravar {}: {e}",caminho.display()))
     };
-    gravar("obj",obj.as_bytes())?;
     let mut mtl=String::new();
     for (i,(_,nome,_)) in MATS.iter().enumerate() {
         let c=estilo.paleta[i];
         mtl+=&format!("newmtl {nome}\nKd {:.4} {:.4} {:.4}\n",c[0] as f32/255.0,c[1] as f32/255.0,c[2] as f32/255.0);
     }
     gravar("mtl",mtl.as_bytes())?;
-    let mut bin=b"MARDUK03".to_vec();
+    let mut bin=Vec::with_capacity(16+m.v.len()*12+m.t.len()*40);
+    bin.extend_from_slice(b"MARDUK03");
     bin.extend((m.v.len() as u32).to_le_bytes()); bin.extend((m.t.len() as u32).to_le_bytes());
     for v in &m.v { for x in v { bin.extend(x.to_le_bytes()); } }
     for (i,(t,mat)) in m.t.iter().enumerate() {
@@ -1549,10 +1979,13 @@ const AJUDA: &str = "\
 Marduk Open Structures Generator
 uso: marduk [opcoes]
 
-  --bin mundo.bin     mundo do Enki (TMNKWRLD formato 2); a cidade nasce
-                      assentada no melhor sitio e sai em coordenadas do
-                      mundo, x e z em metros, y altura absoluta
-  --centro x,z        centro manual no mundo, em metros (exige --bin)
+  --bin mundo.bin     mundo do Enki (TMNKWRLD formato 2); assentamentos
+                      de todo tamanho nascem espalhados pelos sitios
+                      viaveis do mundo inteiro, capital no melhor sitio,
+                      e saem em coordenadas do mundo, x e z em metros,
+                      y altura absoluta, um grupo OBJ por assentamento
+  --centro x,z        centro manual da capital, em metros (exige --bin);
+                      os demais assentamentos seguem pelo mundo
   --semente N         semente da cidade (padrao 7)
   --dados pesos.csv   tabela de pesos (padrao dados/pesos.csv)
   --estilo nome       mesopotamico, vila, deserto ou costeiro
@@ -1563,9 +1996,10 @@ uso: marduk [opcoes]
   --fixture-enki arq  grava um mundo fixture pequeno no formato real
   --help              esta ajuda
 
-Sem --bin a cidade sai em coordenadas locais, origem no zigurate.
-Com --bin o manifesto traz coordenadas mundo_enki e o EET usa
-deslocamento zero.
+Sem --bin uma cidade local sai em coordenadas locais, origem no
+zigurate. Com --bin o manifesto traz coordenadas mundo_enki, a lista
+de assentamentos com a capital primeiro, e o EET usa deslocamento
+zero.
 ";
 
 struct Opcoes {
@@ -1718,26 +2152,180 @@ fn executar() -> Result<(), String> {
     let (nucleos_aplicados, nucleos_total) = aplicar_nucleos(&op.nucleos)?;
     let inicio = Instant::now();
     let (versao, pesos, hash_dados) = ler_pesos(&op.dados)?;
-    let sitio = match &op.bin {
-        Some(path) => Some(montar_sitio(path, op.semente, op.centro)?),
-        None => None,
+
+    // Com mundo: muitos assentamentos espalhados, capital primeiro.
+    // Sem mundo: uma cidade local na origem, como sempre.
+    struct Resumo {
+        nome: String,
+        tipo: &'static str,
+        terreno: &'static str,
+        cx: f32,
+        cz: f32,
+        cota: f32,
+        raio: f32,
+        objetos: usize,
+        casas: usize,
+    }
+    let mut mesh = Mesh::default();
+    let mut mesh_lod1 = Mesh::default();
+    let mut resumos: Vec<Resumo> = Vec::new();
+    let mut hashes_casas: BTreeSet<u64> = BTreeSet::new();
+    let mut total_objetos = 0usize;
+    let mut total_casas = 0usize;
+    let mut pares = 0usize;
+    let mut maior = 0f32;
+    let mut alcancados = 0usize;
+    let mut total_conectividade = 0usize;
+    let mut rejeitados = 0usize;
+    let mut custo_soma = 0.0f64;
+    let mut contagem: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut hashes_observados: BTreeSet<u64> = BTreeSet::new();
+    let mut deterministico = false;
+    let mut sitio_json = ",\"coordenadas\":\"local\"".to_string();
+
+    // Gera um assentamento nos dois LODs, ou so no LOD1 repetido nos
+    // dois arquivos quando ele e pequeno, e junta nas malhas do mundo.
+    // Devolve a malha principal transformada, para a prova da capital.
+    let mut gerar_assentamento = |indice: usize, plano: &Plano, ctx: &Contexto,
+                                  semente: u64,
+                                  hashes_casas: &mut BTreeSet<u64>|
+        -> Mesh {
+        let perfil = ctx.perfil;
+        let grupo = format!("assentamento_{indice}_{}", plano.tipo);
+        let cota = ctx.base();
+        let forma = forma_assentamento(plano, op.semente, indice);
+        let (mut principal, mut lod1) =
+            if plano.tipo == "capital" || plano.tipo == "cidade" {
+                let g0 = gerar(0, semente, &pesos, ctx, hashes_casas);
+                let g1 = gerar(1, semente, &pesos, ctx, hashes_casas);
+                *hashes_casas = g0.hashes.clone();
+                (g0, g1)
+            } else {
+                // Pequeno usa a malha LOD1 nos dois arquivos: tamanho e
+                // tempo sob controle, casa continua tamanho real.
+                let g1 = gerar(1, semente, &pesos, ctx, hashes_casas);
+                *hashes_casas = g1.hashes.clone();
+                let copia = Geracao {
+                    mesh: g1.mesh.clone(),
+                    objs: g1.objs.clone(),
+                    custo_medio: g1.custo_medio,
+                    lotes_rejeitados_terreno: g1.lotes_rejeitados_terreno,
+                    hashes: g1.hashes.clone(),
+                };
+                (copia, g1)
+            };
+        let casas = principal.objs.iter()
+            .filter(|o| o.tipo == "casa").count();
+        let (pares_i, maior_i) = transposicao(&principal.objs);
+        let (alc_i, total_i) = conectividade(&principal.objs, perfil.canal);
+        pares += pares_i;
+        maior = maior.max(maior_i);
+        alcancados += alc_i;
+        total_conectividade += total_i;
+        rejeitados += principal.lotes_rejeitados_terreno;
+        custo_soma += principal.custo_medio;
+        total_objetos += principal.objs.len();
+        total_casas += casas;
+        for o in &principal.objs {
+            *contagem.entry(o.tipo).or_insert(0) += 1;
+            if o.tipo == "casa" {
+                hashes_observados.insert(o.hash);
+            }
+        }
+        eprintln!("assentamento {indice} {} {} {} centro {:.0},{:.0} cota {:.1} raio {:.0} objetos {} casas {}",
+                  plano.nome, plano.tipo, plano.terreno, plano.cx, plano.cz,
+                  cota, plano.raio, principal.objs.len(), casas);
+        resumos.push(Resumo {
+            nome: plano.nome.clone(), tipo: plano.tipo,
+            terreno: plano.terreno, cx: plano.cx, cz: plano.cz,
+            cota, raio: plano.raio, objetos: principal.objs.len(), casas,
+        });
+        transformar(&mut principal.mesh, plano, cota, forma);
+        transformar(&mut lod1.mesh, plano, cota, forma);
+        mesh.anexar(&principal.mesh, &grupo);
+        mesh_lod1.anexar(&lod1.mesh, &grupo);
+        principal.mesh
     };
-    let ctx = Contexto { estilo: op.estilo.clone(), sitio };
-    let geracao = gerar(0, op.semente, &pesos, &ctx);
-    let geracao_lod1 = gerar(1, op.semente, &pesos, &ctx);
-    let geracao2 = gerar(0, op.semente, &pesos, &ctx);
-    let (mesh, objs, custo) = (&geracao.mesh, &geracao.objs, geracao.custo_medio);
+
+    match &op.bin {
+        Some(path) => {
+            let (info, amostra) = ler_mundo(path)?;
+            eprintln!("mundo {} grade {} lado {:.0} m mar {:.2} m amostra {}x{} celula {:.2} m",
+                      info.arquivo, info.grade, info.mundo_m, info.mar_m,
+                      amostra.sn, amostra.sn, amostra.celula);
+            let planos = plano_assentamentos(&info, &amostra, op.semente,
+                                              op.centro)?;
+            let info = std::rc::Rc::new(info);
+            let amostra = std::rc::Rc::new(amostra);
+            let mut hash_capital = 0u64;
+            let mut ctx_capital: Option<Contexto> = None;
+            for (i, plano) in planos.iter().enumerate() {
+                let sitio = montar_sitio(path, &info, &amostra, plano)?;
+                let ctx = Contexto {
+                    estilo: op.estilo.clone(),
+                    sitio: Some(sitio),
+                    perfil: Perfil::por_tipo(plano.tipo),
+                };
+                // Entropia por assentamento: semente derivada da semente
+                // do mundo e do indice. A capital usa a semente pura.
+                let semente = if i == 0 {
+                    op.semente
+                } else {
+                    splitmix(op.semente
+                        ^ (i as u64).wrapping_mul(0x9e3779b97f4a7c15)
+                        ^ 0x617373656e74)
+                };
+                let principal = gerar_assentamento(i, plano, &ctx, semente,
+                                                   &mut hashes_casas);
+                if i == 0 {
+                    hash_capital = hash_mesh(&principal);
+                    ctx_capital = Some(ctx);
+                }
+            }
+            // Determinismo sem gerar o mundo duas vezes: regenera so a
+            // capital e compara o hash. O validar.sh ainda compara o
+            // hash da malha inteira entre execucoes.
+            if let Some(ctx) = &ctx_capital {
+                let vazios = BTreeSet::new();
+                let mut regen = gerar(0, op.semente, &pesos, ctx, &vazios);
+                transformar(&mut regen.mesh, &planos[0], ctx.base(),
+                            (1.0, 1.0, 0.0, 1.0));
+                deterministico = hash_mesh(&regen.mesh) == hash_capital;
+            }
+            let capital = &resumos[0];
+            sitio_json = format!(
+                ",\"coordenadas\":\"mundo_enki\",\"centro_mundo_x\":{:.3},\"centro_mundo_z\":{:.3},\"cota_base_m\":{:.3},\"mundo_arquivo\":\"{}\",\"mundo_chave\":\"{:016x}\",\"mundo_grade\":{},\"mundo_m\":{:.3},\"mar_m\":{:.3}",
+                capital.cx, capital.cz, capital.cota,
+                escapar_json(&info.arquivo), info.chave, info.grade,
+                info.mundo_m, info.mar_m);
+        }
+        None => {
+            let mut usados = BTreeSet::new();
+            let plano = Plano {
+                nome: nome_assentamento(op.semente, 0, &mut usados),
+                tipo: "capital", terreno: "planicie",
+                cx: 0.0, cz: 0.0,
+                raio: Perfil::por_tipo("capital").raio, orientacao: 0.0,
+            };
+            let ctx = Contexto {
+                estilo: op.estilo.clone(),
+                sitio: None,
+                perfil: Perfil::por_tipo("capital"),
+            };
+            let principal = gerar_assentamento(0, &plano, &ctx, op.semente,
+                                               &mut hashes_casas);
+            let vazios = BTreeSet::new();
+            let regen = gerar(0, op.semente, &pesos, &ctx, &vazios);
+            deterministico = hash_mesh(&regen.mesh) == hash_mesh(&principal);
+        }
+    }
+
     fs::create_dir_all(&op.saida)
         .map_err(|e| format!("nao consegui criar {}: {e}", op.saida.display()))?;
-    escrever_obj(mesh, &op.saida.join("cidade"), &ctx.estilo)?;
-    escrever_obj(&geracao_lod1.mesh, &op.saida.join("cidade-lod1"), &ctx.estilo)?;
-    let casas: Vec<&Objeto> = objs.iter().filter(|o| o.tipo == "casa").collect();
-    let unicas = casas.iter().map(|o| o.hash).collect::<BTreeSet<_>>().len();
-    let (pares, maior) = transposicao(objs);
-    let (alcancados, total) = conectividade(objs);
-    let (degeneradas, para_baixo, coplanares) = auditar(mesh);
-    let mut contagem = BTreeMap::new();
-    for o in objs { *contagem.entry(o.tipo).or_insert(0usize) += 1; }
+    escrever_obj(&mesh, &op.saida.join("cidade"), &op.estilo)?;
+    escrever_obj(&mesh_lod1, &op.saida.join("cidade-lod1"), &op.estilo)?;
+    let unicas = hashes_observados.len();
+    let (degeneradas, para_baixo, coplanares) = auditar(&mesh);
     let mut csv = String::from("arquetipo,peso_base,peso_centro,peso_margem,custo,observados\n");
     for a in &pesos {
         csv += &format!("{},{},{},{},{},{}\n", a.nome, a.base, a.centro,
@@ -1747,15 +2335,11 @@ fn executar() -> Result<(), String> {
         .map_err(|e| format!("nao consegui gravar a validacao: {e}"))?;
     let instancias: Vec<String> = mesh.instancias.iter()
         .map(|(k, v)| format!("\"{k}\":{v}")).collect();
-    // Contrato com o EET: com mundo, coordenadas mundo_enki e deslocamento
-    // zero do lado de la; sem mundo, coordenadas locais como sempre.
-    let sitio_json = match &ctx.sitio {
-        Some(s) => format!(
-            ",\"coordenadas\":\"mundo_enki\",\"centro_mundo_x\":{:.3},\"centro_mundo_z\":{:.3},\"cota_base_m\":{:.3},\"mundo_arquivo\":\"{}\",\"mundo_chave\":\"{:016x}\",\"mundo_grade\":{},\"mundo_m\":{:.3},\"mar_m\":{:.3}",
-            s.centro_x, s.centro_z, s.cota, escapar_json(&s.mundo.arquivo),
-            s.mundo.chave, s.mundo.grade, s.mundo.mundo_m, s.mundo.mar_m),
-        None => ",\"coordenadas\":\"local\"".to_string(),
-    };
+    let assentamentos: Vec<String> = resumos.iter().map(|r| format!(
+        "{{\"nome\":\"{}\",\"tipo\":\"{}\",\"terreno\":\"{}\",\"centro_mundo_x\":{:.3},\"centro_mundo_z\":{:.3},\"cota_base_m\":{:.3},\"raio_m\":{:.3},\"objetos\":{},\"casas\":{}}}",
+        escapar_json(&r.nome), r.tipo, r.terreno, r.cx, r.cz, r.cota,
+        r.raio, r.objetos, r.casas)).collect();
+    let custo = custo_soma / resumos.len().max(1) as f64;
     let manifesto = format!(concat!(
         "{{\n\"formato\":\"marduk-estruturas-v1\",\"semente\":{},\"versao_dados\":{},",
         "\"hash_dados\":\"{:016x}\",\"hash_malha\":\"{:016x}\",\"deterministico\":{},",
@@ -1765,15 +2349,17 @@ fn executar() -> Result<(), String> {
         "\"auditoria\":{{\"degeneradas\":{},\"normais_para_baixo\":{},\"faces_duplicadas\":{}}},",
         "\"custo_raster_medio_fortran\":{:.6},\"instancias\":{{{}}},",
         "\"estilo\":\"{}\",\"nucleos_aplicados\":{},\"nucleos_total\":{},",
-        "\"lotes_rejeitados_terreno\":{}{},\"tempo_ms\":{}\n}}\n"),
-        op.semente, versao, hash_dados, hash_mesh(mesh),
-        hash_mesh(mesh) == hash_mesh(&geracao2.mesh),
-        objs.len(), casas.len(), unicas, pares, maior, alcancados, total,
-        mesh.v.len(), mesh.t.len(), geracao_lod1.mesh.t.len(),
+        "\"lotes_rejeitados_terreno\":{},\"quantidade_assentamentos\":{},",
+        "\"assentamentos\":[{}]{},\"tempo_ms\":{}\n}}\n"),
+        op.semente, versao, hash_dados, hash_mesh(&mesh),
+        deterministico,
+        total_objetos, total_casas, unicas, pares, maior, alcancados,
+        total_conectividade,
+        mesh.v.len(), mesh.t.len(), mesh_lod1.t.len(),
         degeneradas, para_baixo, coplanares,
         custo, instancias.join(","),
-        ctx.estilo.nome, nucleos_aplicados, nucleos_total,
-        geracao.lotes_rejeitados_terreno, sitio_json,
+        op.estilo.nome, nucleos_aplicados, nucleos_total,
+        rejeitados, resumos.len(), assentamentos.join(","), sitio_json,
         inicio.elapsed().as_millis());
     fs::write(op.saida.join("manifesto.json"), &manifesto)
         .map_err(|e| format!("nao consegui gravar o manifesto: {e}"))?;
