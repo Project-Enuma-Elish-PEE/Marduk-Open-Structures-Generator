@@ -6,7 +6,10 @@
 // inteira em quatro azimutes, zooms e modo costas. Ver AUDITORIA.md.
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::env;
-use std::fs;
+use std::fs::{self, File};
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::Instant;
 
 extern "C" {
@@ -27,6 +30,44 @@ const MATS: [(Mat,&str,[u8;3]);14] = [
     (Mat::Folha,"folha",[42,168,74]),(Mat::Areia,"areia",[240,210,140]),
     (Mat::Grama,"grama",[92,190,82]),(Mat::Agua,"agua",[36,150,220])];
 fn mat_id(m: Mat) -> usize { MATS.iter().position(|x| x.0 == m).unwrap() }
+
+// Estilo muda paleta do MTL e a gramatica do telhado de verdade: peso de
+// telhado plano, duas aguas e quatro aguas, chance de faixa e de parede
+// quente. Nome de material nao muda, a Ishtar continua mapeando por nome.
+#[derive(Clone)]
+struct Estilo {
+    nome: &'static str,
+    paleta: [[u8; 3]; 14],
+    telhados: [u32; 3],
+    faixa: f32,
+    parede2: f32,
+}
+fn estilo_por_nome(nome: &str) -> Option<Estilo> {
+    let base: [[u8; 3]; 14] = [
+        [232,190,128],[214,158,96],[188,96,58],[28,84,210],[250,188,40],
+        [122,76,42],[176,164,140],[38,30,42],[166,84,48],[214,44,66],
+        [42,168,74],[240,210,140],[92,190,82],[36,150,220]];
+    match nome {
+        "mesopotamico" => Some(Estilo { nome: "mesopotamico", paleta: base,
+            telhados: [1, 1, 1], faixa: 0.62, parede2: 0.5 }),
+        "vila" => Some(Estilo { nome: "vila", paleta: [
+            [238,214,170],[205,150,105],[170,82,52],[64,110,160],[220,170,70],
+            [110,72,40],[168,156,138],[40,32,30],[150,62,42],[190,70,70],
+            [58,150,70],[232,205,150],[96,175,80],[50,140,205]],
+            telhados: [1, 6, 3], faixa: 0.25, parede2: 0.45 }),
+        "deserto" => Some(Estilo { nome: "deserto", paleta: [
+            [240,214,160],[222,178,116],[196,130,78],[36,120,170],[245,190,60],
+            [130,92,54],[205,184,150],[52,40,34],[205,160,100],[200,90,50],
+            [90,150,80],[245,220,165],[170,180,110],[40,160,210]],
+            telhados: [8, 1, 1], faixa: 0.35, parede2: 0.6 }),
+        "costeiro" => Some(Estilo { nome: "costeiro", paleta: [
+            [246,242,230],[226,214,190],[180,105,75],[20,95,200],[240,190,70],
+            [105,75,50],[190,188,180],[34,42,54],[90,130,170],[40,150,190],
+            [50,165,95],[242,226,180],[95,195,110],[30,165,225]],
+            telhados: [1, 3, 6], faixa: 0.8, parede2: 0.25 }),
+        _ => None,
+    }
+}
 
 #[derive(Default)]
 struct Mesh { v: Vec<[f32;3]>, t: Vec<([u32;3],usize)>, instancias: BTreeMap<&'static str,u64> }
@@ -304,8 +345,9 @@ impl Rng { fn next(&mut self)->u64{self.0=splitmix(self.0);self.0}
 #[derive(Clone)]
 struct Arquetipo { nome:&'static str, base:u32, centro:u32, margem:u32, custo:u32 }
 const REGISTRO:[&str;8]=["casa","mercado","palacio","templo","torre","muro","ponte","ruina"];
-fn ler_pesos(path:&str)->(u32,Vec<Arquetipo>,u64) {
-    let txt=fs::read_to_string(path).unwrap_or_else(|_|"versao,1\n".into());
+fn ler_pesos(path:&str)->Result<(u32,Vec<Arquetipo>,u64),String> {
+    let txt=fs::read_to_string(path)
+        .map_err(|e| format!("nao consegui ler os pesos em {path}: {e}"))?;
     let mut versao=1; let mut mapa=BTreeMap::new();
     for linha in txt.lines() { let p:Vec<&str>=linha.split(',').collect();
         if p.len()==2 && p[0]=="versao" { versao=p[1].parse().unwrap_or(1); }
@@ -315,8 +357,8 @@ fn ler_pesos(path:&str)->(u32,Vec<Arquetipo>,u64) {
                 margem:p[3].parse().unwrap_or(0),custo:p[4].parse().unwrap_or(0)}); } }
     let mut hash=0xcbf29ce484222325u64;
     for b in txt.bytes() { hash^=b as u64; hash=hash.wrapping_mul(0x100000001b3); }
-    (versao,REGISTRO.iter().map(|n|mapa.get(*n).cloned().unwrap_or(
-        Arquetipo{nome:n,base:0,centro:0,margem:0,custo:0})).collect(),hash)
+    Ok((versao,REGISTRO.iter().map(|n|mapa.get(*n).cloned().unwrap_or(
+        Arquetipo{nome:n,base:0,centro:0,margem:0,custo:0})).collect(),hash))
 }
 fn escolher(pesos:&[Arquetipo],zona:&str,r:&mut Rng)->usize {
     let w:Vec<u64>=pesos.iter().map(|a|(a.base+match zona{"centro"=>a.centro,"margem"=>a.margem,_=>0}) as u64).collect();
@@ -328,10 +370,12 @@ fn escolher(pesos:&[Arquetipo],zona:&str,r:&mut Rng)->usize {
 struct Objeto { tipo:&'static str, x:f32,z:f32,w:f32,d:f32,hash:u64,porta:(f32,f32) }
 
 // Plataforma da cidade: dentro da muralha o terreno assenta em cota unica,
-// fora volta a ondular. Fundacao, rua, muralha e canal param de brigar.
+// fora transiciona suave para o terreno real do Enki, ou para a ondulacao
+// analitica local quando nao ha mundo. Fundacao, rua, muralha e canal
+// param de brigar.
 const PLATAFORMA:f32=1.0;
 const CANAL_Z:f32=72.0;
-fn altura_terreno(x:f32,z:f32)->f64 {
+fn altura_analitica(x:f32,z:f32)->f64 {
     let (xd,zd)=(x as f64,z as f64);
     let fora=1.2+0.018*xd+0.010*zd+1.4*((xd*0.018).sin()*(zd*0.015).cos());
     let d=x.abs().max(z.abs()) as f64;
@@ -339,7 +383,569 @@ fn altura_terreno(x:f32,z:f32)->f64 {
     let s=t*t*(3.0-2.0*t);
     PLATAFORMA as f64*(1.0-s)+fora*s
 }
-fn faixa_rua_y(m:&mut Mesh,x0:f32,z0:f32,x1:f32,z1:f32,largura:f32,mat:Mat,extra:f32) {
+
+// Mundo do Enki, formato TMNKWRLD 2: cabecalho de 36 bytes com magia,
+// formato u32, chave u64, grade u64, mundo_m f32 e mar_m f32, depois cinco
+// campos f32 planares (altura, agua, rio, temperatura, umidade), cor RGB e
+// mascara u8, tudo little-endian. Grade 8100 da arquivo de cerca de 1,5 GB:
+// aqui so entra grade amostrada de no maximo 1024 por lado, lida por seek
+// linha a linha, mais um retalho fino ao redor do sitio escolhido.
+struct MundoInfo {
+    arquivo: String,
+    chave: u64,
+    grade: usize,
+    mundo_m: f32,
+    mar_m: f32,
+}
+struct Amostra {
+    sn: usize,
+    celula: f32,
+    altura: Vec<f32>,
+    agua: Vec<f32>,
+    rio: Vec<f32>,
+    temp: Vec<f32>,
+    umid: Vec<f32>,
+    mascara: Vec<u8>,
+}
+struct Retalho {
+    nx: usize,
+    nz: usize,
+    x0: f32,
+    z0: f32,
+    passo_m: f32,
+    altura: Vec<f32>,
+    agua: Vec<f32>,
+    rio: Vec<f32>,
+    mascara: Vec<u8>,
+}
+struct Sitio {
+    centro_x: f32,
+    centro_z: f32,
+    cota: f32,
+    mundo: MundoInfo,
+    amostra: Amostra,
+    retalho: Retalho,
+}
+struct Contexto {
+    estilo: Estilo,
+    sitio: Option<Sitio>,
+}
+impl Contexto {
+    fn base(&self) -> f32 {
+        self.sitio.as_ref().map(|s| s.cota).unwrap_or(PLATAFORMA)
+    }
+}
+
+fn bilinear(campo: &[f32], nx: usize, nz: usize, fx: f32, fz: f32) -> f32 {
+    if nx == 0 || nz == 0 { return 0.0; }
+    let fx = fx.clamp(0.0, (nx - 1) as f32);
+    let fz = fz.clamp(0.0, (nz - 1) as f32);
+    let (i0, j0) = (fx.floor() as usize, fz.floor() as usize);
+    let (i1, j1) = ((i0 + 1).min(nx - 1), (j0 + 1).min(nz - 1));
+    let (u, v) = (fx - i0 as f32, fz - j0 as f32);
+    let a = campo[j0 * nx + i0] * (1.0 - u) + campo[j0 * nx + i1] * u;
+    let b = campo[j1 * nx + i0] * (1.0 - u) + campo[j1 * nx + i1] * u;
+    a * (1.0 - v) + b * v
+}
+impl Sitio {
+    fn campo_amostra(&self, campo: &[f32], wx: f32, wz: f32) -> f32 {
+        bilinear(campo, self.amostra.sn, self.amostra.sn,
+                 wx / self.amostra.celula, wz / self.amostra.celula)
+    }
+    fn no_retalho(&self, wx: f32, wz: f32) -> bool {
+        let r = &self.retalho;
+        wx >= r.x0 && wz >= r.z0
+            && wx <= r.x0 + (r.nx - 1) as f32 * r.passo_m
+            && wz <= r.z0 + (r.nz - 1) as f32 * r.passo_m
+    }
+    fn campo(&self, retalho: &[f32], amostra: &[f32], wx: f32, wz: f32) -> f32 {
+        if self.no_retalho(wx, wz) {
+            let r = &self.retalho;
+            bilinear(retalho, r.nx, r.nz,
+                     (wx - r.x0) / r.passo_m, (wz - r.z0) / r.passo_m)
+        } else {
+            self.campo_amostra(amostra, wx, wz)
+        }
+    }
+    fn altura_real(&self, wx: f32, wz: f32) -> f32 {
+        self.campo(&self.retalho.altura, &self.amostra.altura, wx, wz)
+    }
+    fn agua_real(&self, wx: f32, wz: f32) -> f32 {
+        self.campo(&self.retalho.agua, &self.amostra.agua, wx, wz)
+    }
+    fn rio_real(&self, wx: f32, wz: f32) -> f32 {
+        self.campo(&self.retalho.rio, &self.amostra.rio, wx, wz)
+    }
+    fn mascara_real(&self, wx: f32, wz: f32) -> u8 {
+        if self.no_retalho(wx, wz) {
+            let r = &self.retalho;
+            let i = (((wx - r.x0) / r.passo_m).round() as i64)
+                .clamp(0, r.nx as i64 - 1) as usize;
+            let j = (((wz - r.z0) / r.passo_m).round() as i64)
+                .clamp(0, r.nz as i64 - 1) as usize;
+            r.mascara[j * r.nx + i]
+        } else {
+            let sn = self.amostra.sn;
+            let i = ((wx / self.amostra.celula).round() as i64)
+                .clamp(0, sn as i64 - 1) as usize;
+            let j = ((wz / self.amostra.celula).round() as i64)
+                .clamp(0, sn as i64 - 1) as usize;
+            self.amostra.mascara[j * sn + i]
+        }
+    }
+}
+
+fn transicao(x: f32, z: f32) -> f64 {
+    let d = x.abs().max(z.abs()) as f64;
+    let t = ((d - 104.0) / 48.0).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+fn altura_terreno(x: f32, z: f32, ctx: &Contexto) -> f64 {
+    match &ctx.sitio {
+        None => altura_analitica(x, z),
+        Some(s) => {
+            let real = s.altura_real(s.centro_x + x, s.centro_z + z) as f64;
+            let t = transicao(x, z);
+            s.cota as f64 * (1.0 - t) + real * t
+        }
+    }
+}
+// Chao desenhado: fora da muralha, onde o terreno real esta sob a agua, a
+// superficie sobe ate o nivel da agua do Enki em vez de afundar o quad.
+fn altura_chao(x: f32, z: f32, ctx: &Contexto) -> f32 {
+    let y = altura_terreno(x, z, ctx) as f32;
+    if let Some(s) = &ctx.sitio {
+        let t = transicao(x, z) as f32;
+        if t > 0.0 {
+            let agua = s.agua_real(s.centro_x + x, s.centro_z + z);
+            if agua > y {
+                return y * (1.0 - t) + agua * t;
+            }
+        }
+    }
+    y
+}
+
+const CABECALHO_ENKI: u64 = 36;
+fn ler_campo_amostrado(f: &mut File, campo: usize, n: usize, passo: usize,
+                       sn: usize) -> Result<Vec<f32>, String> {
+    let nn = (n as u64) * (n as u64);
+    let base = CABECALHO_ENKI + campo as u64 * nn * 4;
+    let mut linha = vec![0u8; n * 4];
+    let mut saida = Vec::with_capacity(sn * sn);
+    for sj in 0..sn {
+        let jj = (sj * passo).min(n - 1);
+        f.seek(SeekFrom::Start(base + jj as u64 * n as u64 * 4))
+            .map_err(|e| format!("seek no mundo falhou: {e}"))?;
+        f.read_exact(&mut linha)
+            .map_err(|e| format!("leitura do mundo falhou: {e}"))?;
+        for si in 0..sn {
+            let ii = (si * passo).min(n - 1);
+            let b = &linha[ii * 4..ii * 4 + 4];
+            saida.push(f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+        }
+    }
+    Ok(saida)
+}
+fn ler_mascara_amostrada(f: &mut File, n: usize, passo: usize,
+                         sn: usize) -> Result<Vec<u8>, String> {
+    let nn = (n as u64) * (n as u64);
+    let base = CABECALHO_ENKI + 23 * nn;
+    let mut linha = vec![0u8; n];
+    let mut saida = Vec::with_capacity(sn * sn);
+    for sj in 0..sn {
+        let jj = (sj * passo).min(n - 1);
+        f.seek(SeekFrom::Start(base + jj as u64 * n as u64))
+            .map_err(|e| format!("seek no mundo falhou: {e}"))?;
+        f.read_exact(&mut linha)
+            .map_err(|e| format!("leitura do mundo falhou: {e}"))?;
+        for si in 0..sn {
+            saida.push(linha[(si * passo).min(n - 1)]);
+        }
+    }
+    Ok(saida)
+}
+fn ler_mundo(path: &Path) -> Result<(MundoInfo, Amostra), String> {
+    let mut f = File::open(path)
+        .map_err(|e| format!("nao consegui abrir o mundo {}: {e}", path.display()))?;
+    let tamanho = f.metadata()
+        .map_err(|e| format!("nao consegui medir o mundo {}: {e}", path.display()))?
+        .len();
+    if tamanho < CABECALHO_ENKI {
+        return Err(format!("{} menor que o cabecalho do Enki (36 bytes)",
+                           path.display()));
+    }
+    let mut cab = [0u8; 36];
+    f.read_exact(&mut cab)
+        .map_err(|e| format!("leitura do cabecalho falhou: {e}"))?;
+    if &cab[0..8] != b"TMNKWRLD" {
+        return Err(format!("{} nao e um mundo do Enki (assinatura TMNKWRLD ausente)",
+                           path.display()));
+    }
+    let formato = u32::from_le_bytes([cab[8], cab[9], cab[10], cab[11]]);
+    if formato != 2 {
+        return Err(format!("formato {formato} do mundo nao suportado, esperado 2"));
+    }
+    let chave = u64::from_le_bytes(cab[12..20].try_into().unwrap());
+    let grade = u64::from_le_bytes(cab[20..28].try_into().unwrap());
+    if !(2..=65535).contains(&grade) {
+        return Err(format!("grade invalida no cabecalho do mundo: {grade}"));
+    }
+    let n = grade as usize;
+    let mundo_m = f32::from_le_bytes([cab[28], cab[29], cab[30], cab[31]]);
+    let mar_m = f32::from_le_bytes([cab[32], cab[33], cab[34], cab[35]]);
+    if !mundo_m.is_finite() || mundo_m < 320.0 {
+        return Err(format!(
+            "mundo de {mundo_m:.0} m e pequeno demais para a cidade murada de 208 m"));
+    }
+    if !mar_m.is_finite() {
+        return Err("nivel do mar nao finito no cabecalho do mundo".into());
+    }
+    let esperado = CABECALHO_ENKI + (grade * grade) * 24;
+    if tamanho != esperado {
+        return Err(format!(
+            "tamanho do mundo nao confere com a grade {n}x{n}: {tamanho} bytes, esperado {esperado} (truncado ou de outra versao)"));
+    }
+    let passo = ((n + 1023) / 1024).max(1);
+    let sn = (n - 1) / passo + 1;
+    let celula_real = mundo_m / (n as f32 - 1.0);
+    let altura = ler_campo_amostrado(&mut f, 0, n, passo, sn)?;
+    let agua = ler_campo_amostrado(&mut f, 1, n, passo, sn)?;
+    let rio = ler_campo_amostrado(&mut f, 2, n, passo, sn)?;
+    let temp = ler_campo_amostrado(&mut f, 3, n, passo, sn)?;
+    let umid = ler_campo_amostrado(&mut f, 4, n, passo, sn)?;
+    let mascara = ler_mascara_amostrada(&mut f, n, passo, sn)?;
+    for (nome, campo) in [("altura", &altura), ("agua", &agua), ("rio", &rio),
+                          ("temperatura", &temp), ("umidade", &umid)] {
+        if campo.iter().any(|v| !v.is_finite()) {
+            return Err(format!("campo {nome} do mundo tem valor nao finito"));
+        }
+    }
+    let arquivo = path.file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string());
+    Ok((MundoInfo { arquivo, chave, grade: n, mundo_m, mar_m },
+        Amostra { sn, celula: celula_real * passo as f32,
+                  altura, agua, rio, temp, umid, mascara }))
+}
+
+// Retalho fino ao redor do sitio: leitura por seek de segmentos de linha,
+// passo de pelo menos 1,5 m, janela de 384 m. E ele que assenta fundacao,
+// transicao e rejeicao de lote no terreno de verdade.
+fn ler_retalho(path: &Path, info: &MundoInfo, centro_x: f32, centro_z: f32)
+    -> Result<Retalho, String> {
+    let n = info.grade;
+    let celula = info.mundo_m / (n as f32 - 1.0);
+    let passo_cel = ((1.5 / celula).round() as usize).max(1);
+    let passo_m = celula * passo_cel as f32;
+    let meia = (192.0 / passo_m).ceil() as i64;
+    let ic = (centro_x / celula).round() as i64;
+    let jc = (centro_z / celula).round() as i64;
+    let i0 = (ic - meia * passo_cel as i64).clamp(0, n as i64 - 1);
+    let i1 = (ic + meia * passo_cel as i64).clamp(0, n as i64 - 1);
+    let j0 = (jc - meia * passo_cel as i64).clamp(0, n as i64 - 1);
+    let j1 = (jc + meia * passo_cel as i64).clamp(0, n as i64 - 1);
+    let nx = ((i1 - i0) as usize) / passo_cel + 1;
+    let nz = ((j1 - j0) as usize) / passo_cel + 1;
+    let mut f = File::open(path)
+        .map_err(|e| format!("nao consegui reabrir o mundo {}: {e}", path.display()))?;
+    let nn = (n as u64) * (n as u64);
+    let largura = (i1 - i0 + 1) as usize;
+    let ler_campo = |f: &mut File, campo: usize| -> Result<Vec<f32>, String> {
+        let base = CABECALHO_ENKI + campo as u64 * nn * 4;
+        let mut seg = vec![0u8; largura * 4];
+        let mut saida = Vec::with_capacity(nx * nz);
+        for rj in 0..nz {
+            let jj = (j0 as usize + rj * passo_cel).min(n - 1);
+            f.seek(SeekFrom::Start(base + jj as u64 * n as u64 * 4 + i0 as u64 * 4))
+                .map_err(|e| format!("seek no retalho falhou: {e}"))?;
+            f.read_exact(&mut seg)
+                .map_err(|e| format!("leitura do retalho falhou: {e}"))?;
+            for ri in 0..nx {
+                let ii = ri * passo_cel;
+                let b = &seg[ii * 4..ii * 4 + 4];
+                saida.push(f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+            }
+        }
+        Ok(saida)
+    };
+    let altura = ler_campo(&mut f, 0)?;
+    let agua = ler_campo(&mut f, 1)?;
+    let rio = ler_campo(&mut f, 2)?;
+    let base_mascara = CABECALHO_ENKI + 23 * nn;
+    let mut seg = vec![0u8; largura];
+    let mut mascara = Vec::with_capacity(nx * nz);
+    for rj in 0..nz {
+        let jj = (j0 as usize + rj * passo_cel).min(n - 1);
+        f.seek(SeekFrom::Start(base_mascara + jj as u64 * n as u64 + i0 as u64))
+            .map_err(|e| format!("seek no retalho falhou: {e}"))?;
+        f.read_exact(&mut seg)
+            .map_err(|e| format!("leitura do retalho falhou: {e}"))?;
+        for ri in 0..nx {
+            mascara.push(seg[ri * passo_cel]);
+        }
+    }
+    Ok(Retalho { nx, nz, x0: i0 as f32 * celula, z0: j0 as f32 * celula,
+                 passo_m, altura, agua, rio, mascara })
+}
+
+// Escolha de sitio sobre a grade amostrada: janela do tamanho da cidade,
+// estatistica por imagem integral, custo de declive do Fortran raster_custo
+// na grade amostrada inteira. Candidato bom e plano, seco, rio baixo,
+// temperatura e umidade de gente morando, com agua por perto sem estar
+// dentro dela. Deterministico: mesmo mundo e mesma semente, mesmo sitio.
+fn escolher_sitio(info: &MundoInfo, amostra: &Amostra, semente: u64,
+                  manual: Option<(f32, f32)>) -> Result<(f32, f32), String> {
+    if let Some((x, z)) = manual {
+        let margem = 112.0;
+        if x < margem || z < margem
+            || x > info.mundo_m - margem || z > info.mundo_m - margem {
+            return Err(format!(
+                "centro manual {x:.0},{z:.0} fora da faixa util do mundo de {:.0} m (margem de {margem:.0} m para a muralha)",
+                info.mundo_m));
+        }
+        return Ok((x, z));
+    }
+    let sn = amostra.sn;
+    let alt64: Vec<f64> = amostra.altura.iter().map(|v| *v as f64).collect();
+    let (mut decl, mut curv, mut custo) =
+        (vec![0f64; sn * sn], vec![0f64; sn * sn], vec![0f64; sn * sn]);
+    unsafe {
+        raster_custo(sn as i32, alt64.as_ptr(), amostra.celula as f64,
+                     decl.as_mut_ptr(), curv.as_mut_ptr(), custo.as_mut_ptr());
+    }
+    // Imagens integrais dos campos que a janela soma.
+    let integral = |valores: &dyn Fn(usize) -> f64| -> Vec<f64> {
+        let mut ii = vec![0f64; (sn + 1) * (sn + 1)];
+        for j in 0..sn {
+            let mut linha = 0.0;
+            for i in 0..sn {
+                linha += valores(j * sn + i);
+                ii[(j + 1) * (sn + 1) + i + 1] =
+                    ii[j * (sn + 1) + i + 1] + linha;
+            }
+        }
+        ii
+    };
+    let seco = |k: usize| amostra.mascara[k] == 1
+        && amostra.altura[k] > info.mar_m + 0.5
+        && amostra.agua[k] <= amostra.altura[k] + 0.05;
+    let ii_seco = integral(&|k| if seco(k) { 1.0 } else { 0.0 });
+    let ii_alt = integral(&|k| amostra.altura[k] as f64);
+    let ii_alt2 = integral(&|k| (amostra.altura[k] as f64).powi(2));
+    let ii_rio = integral(&|k| amostra.rio[k] as f64);
+    let ii_temp = integral(&|k| amostra.temp[k] as f64);
+    let ii_umid = integral(&|k| amostra.umid[k] as f64);
+    let ii_custo = integral(&|k| custo[k]);
+    let ii_agua = integral(&|k| {
+        if amostra.agua[k] > amostra.altura[k] + 0.05
+            || amostra.altura[k] < info.mar_m { 1.0 } else { 0.0 }
+    });
+    let soma = |ii: &[f64], i0: usize, j0: usize, i1: usize, j1: usize| -> f64 {
+        ii[j1 * (sn + 1) + i1] - ii[j0 * (sn + 1) + i1]
+            - ii[j1 * (sn + 1) + i0] + ii[j0 * (sn + 1) + i0]
+    };
+    let r = ((120.0 / amostra.celula).ceil() as usize).max(2);
+    let r_agua = ((450.0 / amostra.celula).ceil() as usize).max(r + 1);
+    let margem_m = if info.mundo_m >= 700.0 { 150.0 } else { 118.0 };
+    let mut candidatos: Vec<(f64, f32, f32, f64)> = Vec::new();
+    for j in 0..sn {
+        for i in 0..sn {
+            let (cx, cz) = (i as f32 * amostra.celula, j as f32 * amostra.celula);
+            if cx < margem_m || cz < margem_m
+                || cx > info.mundo_m - margem_m || cz > info.mundo_m - margem_m {
+                continue;
+            }
+            let k = j * sn + i;
+            if !seco(k) || amostra.rio[k] > 0.35 {
+                continue;
+            }
+            let i0 = i.saturating_sub(r); let i1 = (i + r + 1).min(sn);
+            let j0 = j.saturating_sub(r); let j1 = (j + r + 1).min(sn);
+            let area = ((i1 - i0) * (j1 - j0)) as f64;
+            let fracao_seca = soma(&ii_seco, i0, j0, i1, j1) / area;
+            let media = soma(&ii_alt, i0, j0, i1, j1) / area;
+            let variancia = (soma(&ii_alt2, i0, j0, i1, j1) / area
+                - media * media).max(0.0);
+            let desvio = variancia.sqrt();
+            let rio_medio = soma(&ii_rio, i0, j0, i1, j1) / area;
+            let temp = soma(&ii_temp, i0, j0, i1, j1) / area;
+            let umid = soma(&ii_umid, i0, j0, i1, j1) / area;
+            let custo_medio = soma(&ii_custo, i0, j0, i1, j1) / area;
+            let ai0 = i.saturating_sub(r_agua); let ai1 = (i + r_agua + 1).min(sn);
+            let aj0 = j.saturating_sub(r_agua); let aj1 = (j + r_agua + 1).min(sn);
+            let area_agua = ((ai1 - ai0) * (aj1 - aj0)) as f64;
+            let fracao_agua = soma(&ii_agua, ai0, aj0, ai1, aj1) / area_agua;
+            let mut nota = fracao_seca * 3.0;
+            nota -= (desvio / 6.0).min(4.0) * 1.4;
+            nota -= (custo_medio - 1.0).max(0.0) * 1.2;
+            nota -= rio_medio * 18.0;
+            if temp < 0.40 { nota -= (0.40 - temp) * 4.0; }
+            if temp > 0.80 { nota -= (temp - 0.80) * 4.0; }
+            if umid < 0.30 { nota -= (0.30 - umid) * 3.0; }
+            if umid > 0.85 { nota -= (umid - 0.85) * 3.0; }
+            if media < info.mar_m as f64 + 1.5 {
+                nota -= (info.mar_m as f64 + 1.5 - media) * 0.8;
+            }
+            if media > 120.0 { nota -= (media - 120.0) / 60.0; }
+            if (0.005..=0.45).contains(&fracao_agua) {
+                nota += 0.9 * (1.0 - (fracao_agua - 0.12).abs() / 0.45);
+            } else if fracao_agua > 0.45 {
+                nota -= (fracao_agua - 0.45) * 2.0;
+            }
+            // Desempate minusculo pela semente, sem trocar sitio bom por ruim.
+            nota += 0.002 * ((splitmix(semente ^ (i as u64) << 20 ^ j as u64)
+                >> 40) as f64 / (1u64 << 24) as f64);
+            candidatos.push((nota, cx, cz, fracao_seca));
+        }
+    }
+    if candidatos.is_empty() {
+        return Err("nenhum sitio seco encontrado no mundo; tente --centro manual".into());
+    }
+    for limiar in [0.98, 0.95, 0.90, 0.85, 0.75] {
+        let melhor = candidatos.iter()
+            .filter(|c| c.3 >= limiar)
+            .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        if let Some((nota, cx, cz, fracao)) = melhor {
+            eprintln!("sitio escolhido: centro {cx:.0},{cz:.0} nota {nota:.3} fracao seca {fracao:.3}");
+            return Ok((*cx, *cz));
+        }
+    }
+    Err("nenhum sitio seco o bastante no mundo; tente --centro manual".into())
+}
+
+fn montar_sitio(path: &Path, semente: u64, manual: Option<(f32, f32)>)
+    -> Result<Sitio, String> {
+    let (info, amostra) = ler_mundo(path)?;
+    eprintln!("mundo {} grade {} lado {:.0} m mar {:.2} m amostra {}x{} celula {:.2} m",
+              info.arquivo, info.grade, info.mundo_m, info.mar_m,
+              amostra.sn, amostra.sn, amostra.celula);
+    let (centro_x, centro_z) = escolher_sitio(&info, &amostra, semente, manual)?;
+    let retalho = ler_retalho(path, &info, centro_x, centro_z)?;
+    // Cota base: mediana do terreno seco dentro da muralha, nunca abaixo
+    // de mar mais 1,2 m. Plataforma assenta nela e a fundacao desce dela.
+    let mut alturas: Vec<f32> = Vec::new();
+    for rj in 0..retalho.nz {
+        for ri in 0..retalho.nx {
+            let wx = retalho.x0 + ri as f32 * retalho.passo_m;
+            let wz = retalho.z0 + rj as f32 * retalho.passo_m;
+            if (wx - centro_x).abs() > 100.0 || (wz - centro_z).abs() > 100.0 {
+                continue;
+            }
+            let k = rj * retalho.nx + ri;
+            if retalho.mascara[k] == 1 && retalho.altura[k] > info.mar_m
+                && retalho.agua[k] <= retalho.altura[k] + 0.05 {
+                alturas.push(retalho.altura[k]);
+            }
+        }
+    }
+    alturas.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let mediana = if alturas.is_empty() {
+        info.mar_m + 2.0
+    } else {
+        alturas[alturas.len() / 2]
+    };
+    let cota = mediana.max(info.mar_m + 1.2);
+    eprintln!("sitio assentado: centro {centro_x:.1},{centro_z:.1} cota base {cota:.2} m retalho {}x{} passo {:.2} m",
+              retalho.nx, retalho.nz, retalho.passo_m);
+    Ok(Sitio { centro_x, centro_z, cota, mundo: info, amostra, retalho })
+}
+
+// Mundo fixture pequeno no formato real, para validar sem depender de um
+// enki.bin de verdade: planicie, morro, lago, mar ao sul e rio atravessando.
+// Quem gera e o proprio binario, sem Python no motor.
+fn gerar_fixture(path: &Path) -> Result<(), String> {
+    let n = 513usize;
+    let mundo_m = 4096.0f32;
+    let mar_m = 0.0f32;
+    let celula = mundo_m / (n as f32 - 1.0);
+    let nn = n * n;
+    let (mut altura, mut agua, mut rio, mut temp, mut umid) = (
+        vec![0f32; nn], vec![0f32; nn], vec![0f32; nn],
+        vec![0f32; nn], vec![0f32; nn]);
+    let mut cor = vec![0u8; nn * 3];
+    let mut mascara = vec![0u8; nn];
+    for j in 0..n {
+        for i in 0..n {
+            let (x, z) = (i as f32 * celula, j as f32 * celula);
+            let (nx, nz) = (x / mundo_m, z / mundo_m);
+            let mut h = 16.0 + 3.0 * (x * 0.0011).sin() * (z * 0.0009).cos()
+                + 2.0 * (x * 0.0004 + z * 0.0006).sin();
+            let morro = |cx: f32, cz: f32, amp: f32, sigma: f32| {
+                let d2 = (x - cx).powi(2) + (z - cz).powi(2);
+                amp * (-d2 / (2.0 * sigma * sigma)).exp()
+            };
+            h += morro(0.24 * mundo_m, 0.76 * mundo_m, 95.0, 620.0);
+            h += morro(0.86 * mundo_m, 0.88 * mundo_m, 55.0, 480.0);
+            h += morro(0.78 * mundo_m, 0.22 * mundo_m, -30.0, 560.0);
+            if nz < 0.10 {
+                let t = (nz / 0.10).clamp(0.0, 1.0);
+                h = -7.0 * (1.0 - t) + h * t;
+            }
+            let x_rio = mundo_m * (0.62 + 0.07 * (z * 0.0016).sin());
+            let d_rio = (x - x_rio).abs();
+            let r = (-(d_rio / 46.0).powi(2)).exp().clamp(0.0, 1.0);
+            if h > 2.0 { h -= r * 5.0; }
+            let k = j * n + i;
+            altura[k] = h;
+            rio[k] = r;
+            agua[k] = if h < mar_m {
+                mar_m
+            } else if r > 0.25 {
+                h + 0.5
+            } else {
+                mar_m
+            };
+            temp[k] = (0.74 - 0.34 * nz - h.max(0.0) / 650.0).clamp(0.0, 1.0);
+            umid[k] = (0.42 + 0.35 * r
+                + 0.25 * (-(((x - 0.78 * mundo_m).powi(2)
+                    + (z - 0.22 * mundo_m).powi(2)) / (2.0 * 700.0f32.powi(2)))).exp())
+                .clamp(0.0, 1.0);
+            let elipse = ((nx - 0.5) / 0.495).powi(2) + ((nz - 0.5) / 0.495).powi(2);
+            mascara[k] = if elipse <= 1.0 { 1 } else { 0 };
+            let c: [u8; 3] = if mascara[k] == 0 {
+                [30, 40, 60]
+            } else if agua[k] > h + 0.05 || h < mar_m {
+                [36, 120, 200]
+            } else if h > 80.0 {
+                [150, 145, 140]
+            } else if h > 40.0 {
+                [120, 140, 80]
+            } else {
+                [92, 170, 82]
+            };
+            cor[k * 3..k * 3 + 3].copy_from_slice(&c);
+        }
+    }
+    if let Some(pai) = path.parent() {
+        if !pai.as_os_str().is_empty() {
+            fs::create_dir_all(pai)
+                .map_err(|e| format!("nao consegui criar {}: {e}", pai.display()))?;
+        }
+    }
+    let mut f = BufWriter::new(File::create(path)
+        .map_err(|e| format!("nao consegui criar {}: {e}", path.display()))?);
+    let escrever = |f: &mut BufWriter<File>, bytes: &[u8]| -> Result<(), String> {
+        f.write_all(bytes).map_err(|e| format!("escrita da fixture falhou: {e}"))
+    };
+    escrever(&mut f, b"TMNKWRLD")?;
+    escrever(&mut f, &2u32.to_le_bytes())?;
+    escrever(&mut f, &splitmix(0x6d617264756b).to_le_bytes())?;
+    escrever(&mut f, &(n as u64).to_le_bytes())?;
+    escrever(&mut f, &mundo_m.to_le_bytes())?;
+    escrever(&mut f, &mar_m.to_le_bytes())?;
+    for campo in [&altura, &agua, &rio, &temp, &umid] {
+        for v in campo {
+            escrever(&mut f, &v.to_le_bytes())?;
+        }
+    }
+    escrever(&mut f, &cor)?;
+    escrever(&mut f, &mascara)?;
+    f.flush().map_err(|e| format!("escrita da fixture falhou: {e}"))?;
+    eprintln!("fixture do Enki em {} grade {n} lado {mundo_m:.0} m", path.display());
+    Ok(())
+}
+fn faixa_rua_y(m:&mut Mesh,x0:f32,z0:f32,x1:f32,z1:f32,largura:f32,mat:Mat,extra:f32,ctx:&Contexto) {
     // Fita de rua segmentada seguindo o terreno, um palmo acima do chao.
     let comprimento=((x1-x0).powi(2)+(z1-z0).powi(2)).sqrt();
     let passos=(comprimento/8.0).ceil() as i32;
@@ -349,16 +955,24 @@ fn faixa_rua_y(m:&mut Mesh,x0:f32,z0:f32,x1:f32,z1:f32,largura:f32,mat:Mat,extra
         let t0=i as f32/passos as f32; let t1=(i+1) as f32/passos as f32;
         let (ax,az)=(x0+(x1-x0)*t0,z0+(z1-z0)*t0);
         let (bx,bz)=(x0+(x1-x0)*t1,z0+(z1-z0)*t1);
-        let y=|x:f32,z:f32| altura_terreno(x,z) as f32+extra;
+        let y=|x:f32,z:f32| altura_terreno(x,z,ctx) as f32+extra;
         m.quad([ax-px,y(ax-px,az-pz),az-pz],[bx-px,y(bx-px,bz-pz),bz-pz],
                [bx+px,y(bx+px,bz+pz),bz+pz],[ax+px,y(ax+px,az+pz),az+pz],mat);
     }
 }
-fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo])->(Mesh,Vec<Objeto>,f64) {
+struct Geracao {
+    mesh: Mesh,
+    objs: Vec<Objeto>,
+    custo_medio: f64,
+    lotes_rejeitados_terreno: usize,
+}
+fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto)->Geracao {
     let mut m=Mesh::default(); let mut objs=Vec::new();
+    let base=ctx.base();
+    let ext=if ctx.sitio.is_some(){160.0f32}else{128.0f32};
     let n=129usize; let mut alt=vec![0f64;n*n];
     for j in 0..n { for i in 0..n {
-        alt[j*n+i]=altura_terreno(-128.0+i as f32*2.0,-128.0+j as f32*2.0); } }
+        alt[j*n+i]=altura_terreno(-128.0+i as f32*2.0,-128.0+j as f32*2.0,ctx); } }
     let (mut decl,mut curv,mut custo)=(vec![0f64;n*n],vec![0f64;n*n],vec![0f64;n*n]);
     unsafe { raster_custo(n as i32,alt.as_ptr(),2.0,decl.as_mut_ptr(),curv.as_mut_ptr(),custo.as_mut_ptr()); }
     let custo_medio=custo.iter().sum::<f64>()/custo.len() as f64;
@@ -369,53 +983,69 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo])->(Mesh,Vec<Objeto>,f64) {
         unsafe { raster_fundacao(n as i32,alt.as_ptr(),ix+1,iz+1,3,&mut cota,&mut prof); }
         (cota-0.3) as f32 };
     // Chao sem xadrez: grama com mancha de areia esparsa e deterministica.
-    for j in 0..32 { for i in 0..32 {
-        let x=-128.0+i as f32*8.0; let z=-128.0+j as f32*8.0;
-        if (z+4.0-CANAL_Z).abs()<8.0 { continue; }
-        let mat=if splitmix((i as u64)*131+(j as u64)*17+semente)%11==0 {Mat::Areia} else {Mat::Grama};
-        m.quad([x,altura_terreno(x,z) as f32-0.05,z],[x+8.0,altura_terreno(x+8.0,z) as f32-0.05,z],
-               [x+8.0,altura_terreno(x+8.0,z+8.0) as f32-0.05,z+8.0],
-               [x,altura_terreno(x,z+8.0) as f32-0.05,z+8.0],mat); } }
-    // Canal: leito, agua plana, cais de pedra dos dois lados.
+    // Com sitio, o chao vai ate 160 m e a transicao da plataforma entrega
+    // o terreno real do Enki; quad sob a agua vira agua, margem vira areia.
+    let celulas=(ext*2.0/8.0) as i32;
+    for j in 0..celulas { for i in 0..celulas {
+        let x=-ext+i as f32*8.0; let z=-ext+j as f32*8.0;
+        if (z+4.0-CANAL_Z).abs()<8.0 && x.abs()<132.0 { continue; }
+        let mut mat=if splitmix((i as u64)*131+(j as u64)*17+semente)%11==0 {Mat::Areia} else {Mat::Grama};
+        if ctx.estilo.nome=="deserto" && mat==Mat::Grama
+            && splitmix((i as u64)*71+(j as u64)*37+semente)%3!=0 { mat=Mat::Areia; }
+        if let Some(s)=&ctx.sitio {
+            let (cx,cz)=(x+4.0,z+4.0);
+            if cx.abs().max(cz.abs())>104.0 {
+                let h=s.altura_real(s.centro_x+cx,s.centro_z+cz);
+                let a=s.agua_real(s.centro_x+cx,s.centro_z+cz);
+                if a>h+0.05 { mat=Mat::Agua; }
+                else if h<s.mundo.mar_m+0.5 { mat=Mat::Areia; }
+            }
+        }
+        m.quad([x,altura_chao(x,z,ctx)-0.05,z],[x+8.0,altura_chao(x+8.0,z,ctx)-0.05,z],
+               [x+8.0,altura_chao(x+8.0,z+8.0,ctx)-0.05,z+8.0],
+               [x,altura_chao(x,z+8.0,ctx)-0.05,z+8.0],mat); } }
+    // Canal interno continua, assentado na cota base: leito, agua plana e
+    // cais de pedra dos dois lados, sempre relativos a plataforma.
     for i in 0..32 { let x=-128.0+i as f32*8.0;
-        m.quad([x,0.32,CANAL_Z-7.0],[x+8.0,0.32,CANAL_Z-7.0],
-               [x+8.0,0.32,CANAL_Z+7.0],[x,0.32,CANAL_Z+7.0],Mat::Pedra);
-        m.quad([x,0.58,CANAL_Z-6.4],[x+8.0,0.58,CANAL_Z-6.4],
-               [x+8.0,0.58,CANAL_Z+6.4],[x,0.58,CANAL_Z+6.4],Mat::Agua);
+        m.quad([x,base-0.68,CANAL_Z-7.0],[x+8.0,base-0.68,CANAL_Z-7.0],
+               [x+8.0,base-0.68,CANAL_Z+7.0],[x,base-0.68,CANAL_Z+7.0],Mat::Pedra);
+        m.quad([x,base-0.42,CANAL_Z-6.4],[x+8.0,base-0.42,CANAL_Z-6.4],
+               [x+8.0,base-0.42,CANAL_Z+6.4],[x,base-0.42,CANAL_Z+6.4],Mat::Agua);
         for lado in [-7.0f32,7.0] {
             let z=CANAL_Z+lado;
-            frustum(&mut m,tr(x+4.0,z,0.3),8.05,1.4,0.0,PLATAFORMA-0.3+0.12,0.12,Mat::Pedra);
+            frustum(&mut m,tr(x+4.0,z,base-0.7),8.05,1.4,0.0,0.82,0.12,Mat::Pedra);
         }
-        m.quad([x,0.95,CANAL_Z-8.2],[x+8.0,0.95,CANAL_Z-8.2],
-               [x+8.0,0.95,CANAL_Z-6.6],[x,0.95,CANAL_Z-6.6],Mat::Grama);
-        m.quad([x,0.95,CANAL_Z+6.6],[x+8.0,0.95,CANAL_Z+6.6],
-               [x+8.0,0.95,CANAL_Z+8.2],[x,0.95,CANAL_Z+8.2],Mat::Grama);
+        m.quad([x,base-0.05,CANAL_Z-8.2],[x+8.0,base-0.05,CANAL_Z-8.2],
+               [x+8.0,base-0.05,CANAL_Z-6.6],[x,base-0.05,CANAL_Z-6.6],Mat::Grama);
+        m.quad([x,base-0.05,CANAL_Z+6.6],[x+8.0,base-0.05,CANAL_Z+6.6],
+               [x+8.0,base-0.05,CANAL_Z+8.2],[x,base-0.05,CANAL_Z+8.2],Mat::Grama);
     }
     // Ruas: avenidas a cada 24 m, sem avenida dentro do canal. Passeio do
     // cais dos dois lados e estrada saindo pelos quatro portoes.
     for k in -4..=4 { let c=k as f32*24.0;
         let ponte=[-48.0,0.0,48.0].contains(&c);
-        let sul=if c==0.0{-128.0}else{-104.0};
-        let norte=if c==0.0{128.0}else{104.0};
-        faixa_rua_y(&mut m,c,sul,c,if ponte{CANAL_Z-12.5}else{CANAL_Z-7.0},5.5,Mat::Areia,0.05);
-        faixa_rua_y(&mut m,c,if ponte{CANAL_Z+12.5}else{CANAL_Z+7.0},c,norte,5.5,Mat::Areia,0.05);
+        let sul=if c==0.0{-ext}else{-104.0};
+        let norte=if c==0.0{ext}else{104.0};
+        faixa_rua_y(&mut m,c,sul,c,if ponte{CANAL_Z-12.5}else{CANAL_Z-7.0},5.5,Mat::Areia,0.05,ctx);
+        faixa_rua_y(&mut m,c,if ponte{CANAL_Z+12.5}else{CANAL_Z+7.0},c,norte,5.5,Mat::Areia,0.05,ctx);
         if (c-CANAL_Z).abs()>1.0 {
-            let oeste=if c==0.0{-128.0}else{-104.0};
-            let leste=if c==0.0{128.0}else{104.0};
-            faixa_rua_y(&mut m,oeste,c,leste,c,5.5,Mat::Areia,0.035);
+            let oeste=if c==0.0{-ext}else{-104.0};
+            let leste=if c==0.0{ext}else{104.0};
+            faixa_rua_y(&mut m,oeste,c,leste,c,5.5,Mat::Areia,0.035,ctx);
         }
     }
-    faixa_rua_y(&mut m,-104.0,CANAL_Z-10.5,104.0,CANAL_Z-10.5,6.0,Mat::Pedra,0.065);
-    faixa_rua_y(&mut m,-104.0,CANAL_Z+12.0,104.0,CANAL_Z+12.0,6.0,Mat::Pedra,0.065);
+    faixa_rua_y(&mut m,-104.0,CANAL_Z-10.5,104.0,CANAL_Z-10.5,6.0,Mat::Pedra,0.065,ctx);
+    faixa_rua_y(&mut m,-104.0,CANAL_Z+12.0,104.0,CANAL_Z+12.0,6.0,Mat::Pedra,0.065,ctx);
     // Praca do zigurate e adro do palacio.
-    m.quad([-29.0,PLATAFORMA+0.015,-29.0],[29.0,PLATAFORMA+0.015,-29.0],
-           [29.0,PLATAFORMA+0.015,29.0],[-29.0,PLATAFORMA+0.015,29.0],Mat::Pedra);
-    m.quad([-74.0,PLATAFORMA+0.015,-74.0],[-46.0,PLATAFORMA+0.015,-74.0],
-           [-46.0,PLATAFORMA+0.015,-46.0],[-74.0,PLATAFORMA+0.015,-46.0],Mat::Pedra);
+    m.quad([-29.0,base+0.015,-29.0],[29.0,base+0.015,-29.0],
+           [29.0,base+0.015,29.0],[-29.0,base+0.015,29.0],Mat::Pedra);
+    m.quad([-74.0,base+0.015,-74.0],[-46.0,base+0.015,-74.0],
+           [-46.0,base+0.015,-46.0],[-74.0,base+0.015,-46.0],Mat::Pedra);
     let mut hashes=BTreeSet::new();
     let mut id=0u64;
+    let mut lotes_rejeitados_terreno=0usize;
     let lote=|m:&mut Mesh,objs:&mut Vec<Objeto>,hashes:&mut BTreeSet<u64>,
-                  id:&mut u64,cx:f32,cz:f32,rot:u8| {
+                  id:&mut u64,rejeitados:&mut usize,cx:f32,cz:f32,rot:u8| {
         *id+=1;
         if (cx*cx+cz*cz).sqrt()<31.0 { return; }
         if ((cx+60.0).powi(2)+(cz+60.0).powi(2)).sqrt()<19.0 { return; }
@@ -424,6 +1054,22 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo])->(Mesh,Vec<Objeto>,f64) {
             .iter().any(|(tx,tz)| (cx-tx).powi(2)+(cz-tz).powi(2) < 13.0f32.powi(2)) { return; }
         // Corredor das pontes livre de lote.
         if cz>52.0 && [-48.0,0.0,48.0].iter().any(|bx| (cx-bx).abs()<9.0) { return; }
+        // Lote no terreno real do Enki: agua, rio, mascara fora ou declive
+        // forte nao nasce, mesmo com a plataforma por cima. Contado a parte
+        // das exclusoes geometricas, para o manifesto dizer o preco do sitio.
+        if let Some(s)=&ctx.sitio {
+            let (wx,wz)=(s.centro_x+cx,s.centro_z+cz);
+            let h=s.altura_real(wx,wz);
+            let declive_x=(s.altura_real(wx+6.0,wz)-s.altura_real(wx-6.0,wz))/12.0;
+            let declive_z=(s.altura_real(wx,wz+6.0)-s.altura_real(wx,wz-6.0))/12.0;
+            let declive=(declive_x*declive_x+declive_z*declive_z).sqrt();
+            if s.mascara_real(wx,wz)==0 || h<=s.mundo.mar_m+0.4
+                || s.agua_real(wx,wz)>h+0.05 || s.rio_real(wx,wz)>0.30
+                || declive>0.55 {
+                *rejeitados+=1;
+                return;
+            }
+        }
         let dist=(cx*cx+cz*cz).sqrt();
         let zona=if dist<42.0{"centro"}else if dist>82.0{"margem"}else{"residencial"};
         let mut r=Rng(splitmix(semente^(*id).wrapping_mul(0x9e3779b9)));
@@ -434,7 +1080,7 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo])->(Mesh,Vec<Objeto>,f64) {
         let (w,d,hash,desloc)=match tipo {
             1=>mercado(m,t,&mut r,lod),
             7=>ruina(m,t,&mut r,lod),
-            _=>casa(m,t,&mut r,lod,hashes),
+            _=>casa(m,t,&mut r,lod,hashes,&ctx.estilo),
         };
         let (fx,fz)=t.frente();
         let (ow,od)=if rot%2==1{(d,w)}else{(w,d)};
@@ -450,7 +1096,7 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo])->(Mesh,Vec<Objeto>,f64) {
             let rot=if cz>84.0 {2} else if (gx+gz+sub)%2==0 {
                 if sub<2{2}else{0}
             } else if sub%2==0{3}else{1};
-            lote(&mut m,&mut objs,&mut hashes,&mut id,cx,cz,rot);
+            lote(&mut m,&mut objs,&mut hashes,&mut id,&mut lotes_rejeitados_terreno,cx,cz,rot);
         }
     }}
     let mut r=Rng(splitmix(semente^0x7a69677572617465));
@@ -465,27 +1111,48 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo])->(Mesh,Vec<Objeto>,f64) {
         objs.push(Objeto{tipo:"torre",x,z,w,d,hash:h,
             porta:(x+fx*(w/2.0+1.4),z+fz*(d/2.0+1.4))});
     }
-    muralha(&mut m,&fundacao,lod);
+    muralha(&mut m,&fundacao,lod,base);
     objs.push(Objeto{tipo:"muro",x:0.0,z:-104.0,w:208.0,d:3.0,hash:splitmix(semente^99),porta:(0.0,-100.0)});
     for bx in [-48.0,0.0,48.0] {
-        arco_ponte(&mut m,trr(bx,CANAL_Z,1.0,1),25.0,7.0,1.7,Mat::Tijolo,lod);
+        arco_ponte(&mut m,trr(bx,CANAL_Z,base,1),25.0,7.0,1.7,Mat::Tijolo,lod);
         objs.push(Objeto{tipo:"ponte",x:bx,z:CANAL_Z,w:7.0,d:25.0,
             hash:splitmix(semente^100^(bx as i64) as u64),porta:(bx,CANAL_Z-14.5)});
     }
-    (m,objs,custo_medio)
+    // Com sitio, a malha sai em coordenadas do mundo Enki: x e z em metros
+    // de 0 ao lado do mundo, y altura absoluta. Objetos e grafo ficam no
+    // espaco local, que e onde colisao e conectividade fazem sentido.
+    if let Some(s)=&ctx.sitio {
+        for v in &mut m.v {
+            v[0]+=s.centro_x;
+            v[2]+=s.centro_z;
+        }
+    }
+    Geracao{mesh:m,objs,custo_medio,lotes_rejeitados_terreno}
 }
 
-fn casa(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8,hashes:&mut BTreeSet<u64>)->(f32,f32,u64,f32) {
+fn casa(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8,hashes:&mut BTreeSet<u64>,estilo:&Estilo)->(f32,f32,u64,f32) {
     let mut sal=0u64;
     loop {
         let mut q=Rng(splitmix(r.next()^sal));
         let w=q.faixa(6.0,9.4); let d=q.faixa(6.0,9.4); let h=q.faixa(3.2,7.2);
-        let telhado=q.inteiro(0,2); let faixa_azul=q.f()<0.62;
+        // Mesopotamico mantem o sorteio historico; os outros estilos pesam
+        // o telhado de verdade, deserto plano, costeiro quatro aguas.
+        let telhado=if estilo.nome=="mesopotamico" { q.inteiro(0,2) } else {
+            let total:u32=estilo.telhados.iter().sum();
+            let mut sorteio=(q.next()%(total as u64)) as u32;
+            let mut escolhido=0i32;
+            for (i,peso) in estilo.telhados.iter().enumerate() {
+                if sorteio<*peso { escolhido=i as i32; break; }
+                sorteio-=peso;
+            }
+            escolhido
+        };
+        let faixa_azul=q.f()<estilo.faixa;
         let janelas=q.inteiro(1,4); let anexo=q.f()<0.45; let portico=!anexo&&q.f()<0.4;
         let hash=splitmix(((w*100.0) as u64)<<42 ^ ((d*100.0) as u64)<<21
             ^ ((h*100.0) as u64) ^ ((telhado as u64)<<8) ^ sal);
         if !hashes.insert(hash) { sal+=1; continue; }
-        let parede=if q.f()<0.5{Mat::Parede}else{Mat::Parede2};
+        let parede=if q.f()<1.0-estilo.parede2{Mat::Parede}else{Mat::Parede2};
         frustum(m,tr,w,d,0.0,h,0.28,parede);
         if faixa_azul {
             let y=h*0.62; let recuo=0.28*(y/h);
@@ -636,7 +1303,7 @@ fn torre(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8)->(f32,f32,u64,f32) {
     arco_vao(m,tr,0.0,raio+0.02,raio-0.12,1.25,2.5,Mat::Madeira);
     (raio*2.6,raio*2.6,splitmix((h*100.0) as u64 ^ (raio*100.0) as u64),0.0)
 }
-fn muralha(m:&mut Mesh,fundacao:&dyn Fn(f32,f32)->f32,lod:u8) {
+fn muralha(m:&mut Mesh,fundacao:&dyn Fn(f32,f32)->f32,lod:u8,base:f32) {
     // Quatro lados continuos ate o portao, sem ilha nem vao sobrando.
     for lado in 0..4 {
         // Trechos de 24 m entre o portao (meio vao 5.5) e o canto (104).
@@ -666,7 +1333,7 @@ fn muralha(m:&mut Mesh,fundacao:&dyn Fn(f32,f32)->f32,lod:u8) {
             frustum(m,t,3.4,22.0,3.4,7.3,0.5,Mat::Tijolo);
             ameias(m,t,2.1,20.7,7.3,Mat::Parede2,lod,0.0);
             for i in 0..9 { let z=CANAL_Z-6.0+i as f32*1.5;
-                cilindro(m,tr(x,z,0.3),0.0,0.0,0.09,0.09,0.0,3.4,6,Mat::Madeira,false); }
+                cilindro(m,tr(x,z,base-0.7),0.0,0.0,0.09,0.09,0.0,3.4,6,Mat::Madeira,false); }
         }
         // Portao: pilares de tijolo, verga, faixa azul, arco dos dois lados
         // e folhas de madeira abertas. Passagem livre, sem plano escuro.
@@ -831,8 +1498,9 @@ fn auditar(m:&Mesh)->(usize,usize,usize) {
     }
     (degeneradas,para_baixo,coplanares)
 }
-fn escrever_obj(m:&Mesh,base:&str) {
-    let nome_mtl=base.rsplit('/').next().unwrap_or(base);
+fn escrever_obj(m:&Mesh,base:&Path,estilo:&Estilo)->Result<(),String> {
+    let nome_mtl=base.file_name().map(|s|s.to_string_lossy().into_owned())
+        .unwrap_or_else(||"cidade".into());
     let mut obj=format!("mtllib {nome_mtl}.mtl\n");
     for v in &m.v { obj+=&format!("v {:.4} {:.4} {:.4}\n",v[0],v[1],v[2]); }
     // Normal por face, vertice duplicado por primitiva ja permite vn direto.
@@ -850,10 +1518,18 @@ fn escrever_obj(m:&Mesh,base:&str) {
         if atual!=Some(*mat){obj+=&format!("usemtl {}\n",MATS[*mat].1);atual=Some(*mat);}
         obj+=&format!("f {}//{} {}//{} {}//{}\n",t[0]+1,i+1,t[1]+1,i+1,t[2]+1,i+1);
     }
-    fs::write(format!("{base}.obj"),obj).unwrap();
+    let gravar=|ext:&str,conteudo:&[u8]|->Result<(),String>{
+        let caminho=base.with_extension(ext);
+        fs::write(&caminho,conteudo)
+            .map_err(|e|format!("nao consegui gravar {}: {e}",caminho.display()))
+    };
+    gravar("obj",obj.as_bytes())?;
     let mut mtl=String::new();
-    for (_,nome,c) in MATS { mtl+=&format!("newmtl {nome}\nKd {:.4} {:.4} {:.4}\n",c[0] as f32/255.0,c[1] as f32/255.0,c[2] as f32/255.0); }
-    fs::write(format!("{base}.mtl"),mtl).unwrap();
+    for (i,(_,nome,_)) in MATS.iter().enumerate() {
+        let c=estilo.paleta[i];
+        mtl+=&format!("newmtl {nome}\nKd {:.4} {:.4} {:.4}\n",c[0] as f32/255.0,c[1] as f32/255.0,c[2] as f32/255.0);
+    }
+    gravar("mtl",mtl.as_bytes())?;
     let mut bin=b"MARDUK03".to_vec();
     bin.extend((m.v.len() as u32).to_le_bytes()); bin.extend((m.t.len() as u32).to_le_bytes());
     for v in &m.v { for x in v { bin.extend(x.to_le_bytes()); } }
@@ -862,51 +1538,252 @@ fn escrever_obj(m:&Mesh,base:&str) {
         bin.extend((*mat as u32).to_le_bytes());
         for x in normais[i] { bin.extend(x.to_le_bytes()); }
     }
-    fs::write(format!("{base}.bin"),bin).unwrap();
+    gravar("bin",&bin)
 }
 fn hash_mesh(m:&Mesh)->u64 { let mut h=0xcbf29ce484222325u64;
     for v in &m.v { for x in v { h^=x.to_bits() as u64; h=h.wrapping_mul(0x100000001b3); } }
     for (t,mat) in &m.t { for i in t { h^=*i as u64; h=h.wrapping_mul(0x100000001b3); } h^=*mat as u64; }
     h }
 
-fn main() {
-    let inicio=Instant::now();
-    let args:Vec<String>=env::args().collect();
-    let semente:u64=args.iter().position(|a|a=="--semente").and_then(|i|args.get(i+1))
-        .and_then(|s|s.parse().ok()).unwrap_or(7);
-    let dados=args.iter().position(|a|a=="--dados").and_then(|i|args.get(i+1))
-        .cloned().unwrap_or("dados/pesos.csv".into());
-    let (versao,pesos,hash_dados)=ler_pesos(&dados);
-    let (mesh,objs,custo)=gerar(0,semente,&pesos);
-    let (mesh1,_,_)=gerar(1,semente,&pesos);
-    let (mesh2,_,_)=gerar(0,semente,&pesos);
-    fs::create_dir_all("saida").unwrap(); fs::create_dir_all("amostras").unwrap();
-    escrever_obj(&mesh,"saida/cidade");
-    escrever_obj(&mesh1,"saida/cidade-lod1");
-    let casas:Vec<&Objeto>=objs.iter().filter(|o|o.tipo=="casa").collect();
-    let unicas=casas.iter().map(|o|o.hash).collect::<BTreeSet<_>>().len();
-    let (pares,maior)=transposicao(&objs);
-    let (alcancados,total)=conectividade(&objs);
-    let (degeneradas,para_baixo,coplanares)=auditar(&mesh);
-    let mut contagem=BTreeMap::new();
-    for o in &objs { *contagem.entry(o.tipo).or_insert(0usize)+=1; }
-    let mut csv=String::from("arquetipo,peso_base,peso_centro,peso_margem,custo,observados\n");
-    for a in &pesos { csv+=&format!("{},{},{},{},{},{}\n",a.nome,a.base,a.centro,a.margem,a.custo,
-        contagem.get(a.nome).copied().unwrap_or(0)); }
-    fs::write("saida/validacao.csv",csv).unwrap();
-    let instancias:Vec<String>=mesh.instancias.iter().map(|(k,v)|format!("\"{k}\":{v}")).collect();
-    let manifesto=format!(concat!(
+const AJUDA: &str = "\
+Marduk Open Structures Generator
+uso: marduk [opcoes]
+
+  --bin mundo.bin     mundo do Enki (TMNKWRLD formato 2); a cidade nasce
+                      assentada no melhor sitio e sai em coordenadas do
+                      mundo, x e z em metros, y altura absoluta
+  --centro x,z        centro manual no mundo, em metros (exige --bin)
+  --semente N         semente da cidade (padrao 7)
+  --dados pesos.csv   tabela de pesos (padrao dados/pesos.csv)
+  --estilo nome       mesopotamico, vila, deserto ou costeiro
+                      (padrao mesopotamico; muda paleta e telhado)
+  --nucleos fracao    1/8, 1/4, 1/2, todos ou um numero de nucleos;
+                      reexecuta com taskset e OMP_NUM_THREADS
+  --saida pasta       pasta de saida (padrao saida)
+  --fixture-enki arq  grava um mundo fixture pequeno no formato real
+  --help              esta ajuda
+
+Sem --bin a cidade sai em coordenadas locais, origem no zigurate.
+Com --bin o manifesto traz coordenadas mundo_enki e o EET usa
+deslocamento zero.
+";
+
+struct Opcoes {
+    semente: u64,
+    dados: String,
+    bin: Option<PathBuf>,
+    centro: Option<(f32, f32)>,
+    estilo: Estilo,
+    nucleos: Option<String>,
+    saida: PathBuf,
+    fixture: Option<PathBuf>,
+}
+fn analisar_args() -> Result<Option<Opcoes>, String> {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let mut op = Opcoes {
+        semente: 7,
+        dados: "dados/pesos.csv".into(),
+        bin: None,
+        centro: None,
+        estilo: estilo_por_nome("mesopotamico").unwrap(),
+        nucleos: None,
+        saida: PathBuf::from("saida"),
+        fixture: None,
+    };
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        let valor = |i: &usize| -> Result<String, String> {
+            args.get(i + 1).cloned()
+                .ok_or_else(|| format!("opcao {arg} pede um valor"))
+        };
+        match arg {
+            "--help" | "-h" | "help" => {
+                print!("{AJUDA}");
+                return Ok(None);
+            }
+            "--semente" => {
+                let v = valor(&i)?;
+                op.semente = v.parse()
+                    .map_err(|_| format!("semente invalida: {v}"))?;
+                i += 2;
+            }
+            "--dados" => { op.dados = valor(&i)?; i += 2; }
+            "--bin" => { op.bin = Some(PathBuf::from(valor(&i)?)); i += 2; }
+            "--centro" => {
+                let v = valor(&i)?;
+                let partes: Vec<&str> = v.split(',').collect();
+                if partes.len() != 2 {
+                    return Err(format!("centro invalido: {v}, esperado x,z em metros"));
+                }
+                let x: f32 = partes[0].trim().parse()
+                    .map_err(|_| format!("centro invalido: {v}"))?;
+                let z: f32 = partes[1].trim().parse()
+                    .map_err(|_| format!("centro invalido: {v}"))?;
+                if !x.is_finite() || !z.is_finite() {
+                    return Err(format!("centro invalido: {v}"));
+                }
+                op.centro = Some((x, z));
+                i += 2;
+            }
+            "--estilo" => {
+                let v = valor(&i)?;
+                op.estilo = estilo_por_nome(&v).ok_or_else(|| format!(
+                    "estilo desconhecido: {v} (mesopotamico, vila, deserto, costeiro)"))?;
+                i += 2;
+            }
+            "--nucleos" => { op.nucleos = Some(valor(&i)?); i += 2; }
+            "--saida" => { op.saida = PathBuf::from(valor(&i)?); i += 2; }
+            "--fixture-enki" => {
+                op.fixture = Some(PathBuf::from(valor(&i)?));
+                i += 2;
+            }
+            outro => return Err(format!("opcao desconhecida: {outro}\n{AJUDA}")),
+        }
+    }
+    if op.centro.is_some() && op.bin.is_none() {
+        return Err("--centro exige --bin, centro e coordenada do mundo".into());
+    }
+    Ok(Some(op))
+}
+
+// Nucleos: fracao do total, todos ou numero direto. Com a opcao dada, o
+// processo se reexecuta sob taskset com guarda no ambiente, para nao
+// reexecutar em loop, e OMP_NUM_THREADS acompanha para o Fortran.
+fn aplicar_nucleos(spec: &Option<String>) -> Result<(usize, usize), String> {
+    // Depois da reexecucao sob taskset, a afinidade ja vem cortada e
+    // available_parallelism enxerga so os nucleos aplicados. Os numeros
+    // originais viajam no ambiente para o manifesto nao mentir.
+    if env::var_os("MARDUK_NUCLEOS_GUARDA").is_some() {
+        let aplicados = env::var("MARDUK_NUCLEOS_APLICADOS")
+            .ok().and_then(|v| v.parse().ok());
+        let total = env::var("MARDUK_NUCLEOS_TOTAL")
+            .ok().and_then(|v| v.parse().ok());
+        if let (Some(a), Some(t)) = (aplicados, total) {
+            return Ok((a, t));
+        }
+    }
+    let total = std::thread::available_parallelism()
+        .map(|n| n.get()).unwrap_or(1);
+    let Some(spec) = spec else {
+        return Ok((total, total));
+    };
+    let aplicados = match spec.as_str() {
+        "todos" => total,
+        "1/2" => (total / 2).max(1),
+        "1/4" => (total / 4).max(1),
+        "1/8" => (total / 8).max(1),
+        outro => {
+            let n: usize = outro.parse().map_err(|_| format!(
+                "nucleos invalido: {outro} (1/8, 1/4, 1/2, todos ou numero)"))?;
+            if n == 0 {
+                return Err("nucleos invalido: 0".into());
+            }
+            n.min(total)
+        }
+    };
+    env::set_var("OMP_NUM_THREADS", aplicados.to_string());
+    if env::var_os("MARDUK_NUCLEOS_GUARDA").is_none() {
+        let exe = env::current_exe()
+            .map_err(|e| format!("nao achei o proprio binario: {e}"))?;
+        let resultado = Command::new("taskset")
+            .arg("-c").arg(format!("0-{}", aplicados - 1))
+            .arg(&exe)
+            .args(env::args().skip(1))
+            .env("MARDUK_NUCLEOS_GUARDA", "1")
+            .env("MARDUK_NUCLEOS_APLICADOS", aplicados.to_string())
+            .env("MARDUK_NUCLEOS_TOTAL", total.to_string())
+            .env("OMP_NUM_THREADS", aplicados.to_string())
+            .status();
+        match resultado {
+            Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+            Err(e) => eprintln!(
+                "aviso: taskset nao rodou ({e}); seguindo com OMP_NUM_THREADS={aplicados}"),
+        }
+    }
+    Ok((aplicados, total))
+}
+
+fn escapar_json(texto: &str) -> String {
+    texto.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+fn executar() -> Result<(), String> {
+    let Some(op) = analisar_args()? else {
+        return Ok(());
+    };
+    if let Some(fixture) = &op.fixture {
+        return gerar_fixture(fixture);
+    }
+    let (nucleos_aplicados, nucleos_total) = aplicar_nucleos(&op.nucleos)?;
+    let inicio = Instant::now();
+    let (versao, pesos, hash_dados) = ler_pesos(&op.dados)?;
+    let sitio = match &op.bin {
+        Some(path) => Some(montar_sitio(path, op.semente, op.centro)?),
+        None => None,
+    };
+    let ctx = Contexto { estilo: op.estilo.clone(), sitio };
+    let geracao = gerar(0, op.semente, &pesos, &ctx);
+    let geracao_lod1 = gerar(1, op.semente, &pesos, &ctx);
+    let geracao2 = gerar(0, op.semente, &pesos, &ctx);
+    let (mesh, objs, custo) = (&geracao.mesh, &geracao.objs, geracao.custo_medio);
+    fs::create_dir_all(&op.saida)
+        .map_err(|e| format!("nao consegui criar {}: {e}", op.saida.display()))?;
+    escrever_obj(mesh, &op.saida.join("cidade"), &ctx.estilo)?;
+    escrever_obj(&geracao_lod1.mesh, &op.saida.join("cidade-lod1"), &ctx.estilo)?;
+    let casas: Vec<&Objeto> = objs.iter().filter(|o| o.tipo == "casa").collect();
+    let unicas = casas.iter().map(|o| o.hash).collect::<BTreeSet<_>>().len();
+    let (pares, maior) = transposicao(objs);
+    let (alcancados, total) = conectividade(objs);
+    let (degeneradas, para_baixo, coplanares) = auditar(mesh);
+    let mut contagem = BTreeMap::new();
+    for o in objs { *contagem.entry(o.tipo).or_insert(0usize) += 1; }
+    let mut csv = String::from("arquetipo,peso_base,peso_centro,peso_margem,custo,observados\n");
+    for a in &pesos {
+        csv += &format!("{},{},{},{},{},{}\n", a.nome, a.base, a.centro,
+                        a.margem, a.custo, contagem.get(a.nome).copied().unwrap_or(0));
+    }
+    fs::write(op.saida.join("validacao.csv"), csv)
+        .map_err(|e| format!("nao consegui gravar a validacao: {e}"))?;
+    let instancias: Vec<String> = mesh.instancias.iter()
+        .map(|(k, v)| format!("\"{k}\":{v}")).collect();
+    // Contrato com o EET: com mundo, coordenadas mundo_enki e deslocamento
+    // zero do lado de la; sem mundo, coordenadas locais como sempre.
+    let sitio_json = match &ctx.sitio {
+        Some(s) => format!(
+            ",\"coordenadas\":\"mundo_enki\",\"centro_mundo_x\":{:.3},\"centro_mundo_z\":{:.3},\"cota_base_m\":{:.3},\"mundo_arquivo\":\"{}\",\"mundo_chave\":\"{:016x}\",\"mundo_grade\":{},\"mundo_m\":{:.3},\"mar_m\":{:.3}",
+            s.centro_x, s.centro_z, s.cota, escapar_json(&s.mundo.arquivo),
+            s.mundo.chave, s.mundo.grade, s.mundo.mundo_m, s.mundo.mar_m),
+        None => ",\"coordenadas\":\"local\"".to_string(),
+    };
+    let manifesto = format!(concat!(
         "{{\n\"formato\":\"marduk-estruturas-v1\",\"semente\":{},\"versao_dados\":{},",
         "\"hash_dados\":\"{:016x}\",\"hash_malha\":\"{:016x}\",\"deterministico\":{},",
         "\"objetos\":{},\"casas\":{},\"casas_unicas\":{},\"pares_colisao\":{},",
         "\"maior_transposicao_m2\":{},\"conectados\":{},\"total_conectividade\":{},",
         "\"vertices\":{},\"triangulos\":{},\"triangulos_lod1\":{},",
         "\"auditoria\":{{\"degeneradas\":{},\"normais_para_baixo\":{},\"faces_duplicadas\":{}}},",
-        "\"custo_raster_medio_fortran\":{:.6},\"instancias\":{{{}}},\"tempo_ms\":{}\n}}\n"),
-        semente,versao,hash_dados,hash_mesh(&mesh),hash_mesh(&mesh)==hash_mesh(&mesh2),
-        objs.len(),casas.len(),unicas,pares,maior,alcancados,total,
-        mesh.v.len(),mesh.t.len(),mesh1.t.len(),degeneradas,para_baixo,coplanares,
-        custo,instancias.join(","),inicio.elapsed().as_millis());
-    fs::write("saida/manifesto.json",manifesto.clone()).unwrap();
+        "\"custo_raster_medio_fortran\":{:.6},\"instancias\":{{{}}},",
+        "\"estilo\":\"{}\",\"nucleos_aplicados\":{},\"nucleos_total\":{},",
+        "\"lotes_rejeitados_terreno\":{}{},\"tempo_ms\":{}\n}}\n"),
+        op.semente, versao, hash_dados, hash_mesh(mesh),
+        hash_mesh(mesh) == hash_mesh(&geracao2.mesh),
+        objs.len(), casas.len(), unicas, pares, maior, alcancados, total,
+        mesh.v.len(), mesh.t.len(), geracao_lod1.mesh.t.len(),
+        degeneradas, para_baixo, coplanares,
+        custo, instancias.join(","),
+        ctx.estilo.nome, nucleos_aplicados, nucleos_total,
+        geracao.lotes_rejeitados_terreno, sitio_json,
+        inicio.elapsed().as_millis());
+    fs::write(op.saida.join("manifesto.json"), &manifesto)
+        .map_err(|e| format!("nao consegui gravar o manifesto: {e}"))?;
     println!("{manifesto}");
+    Ok(())
+}
+
+fn main() {
+    if let Err(e) = executar() {
+        eprintln!("erro: {e}");
+        std::process::exit(1);
+    }
 }
