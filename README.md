@@ -67,21 +67,25 @@ o EET prova os tres juntos. Nenhum deles finge o trabalho do outro.
 ## Formas, nao bloquinhos
 
 Primitivas geometricas especificas emitidas com poucos triangulos:
-tronco quadrilatero inclinado, prisma de telhado de duas aguas, telhado
-de quatro aguas, cilindro afunilado, cone, cupula por aneis, abobada de
-meio cilindro, arco de ponte segmentado, vao de porta e janela com topo
-em arco, coluna com base, fuste afunilado e capitel, escadaria degrau a
-degrau e ameia. Repeticao contada como instancia no manifesto: coluna,
-ameia, vao em arco, abobada, escadaria, cupula e ponte. LOD1 reduz
-segmento de curva e troca ameia por parapeito continuo, sem pop.
+parede espessa com casca externa, casca interna e revelo, porta e
+janela procedurais em abertura de verdade, piso, divisoria e escada
+interior, telhado proprio plano, de duas aguas ou de quatro aguas,
+meio-fio de rua interna, tenda detalhada, torre adaptativa ligada a
+muralha por passarela, cilindro afunilado, cone, cupula por aneis,
+abobada de meio cilindro, arco de ponte segmentado, coluna com base,
+fuste afunilado e capitel, escadaria degrau a degrau e ameia.
+Repeticao contada como instancia logica no manifesto, igual nos dois
+LODs. LOD1 simplifica curva, vao, interior e ameia sem mudar objeto,
+porta nem conectividade. Plano e prova da fase em `docs/QUALIDADE.md`.
 
-Familias: casa entropica com telhado plano ameado, duas aguas ou quatro
-aguas, faixa azul, anexo com prisma de telhado e coluna eventual; mercado abobadado
-com colunas; palacio com cupula; zigurate como piramide quadrilatera de
-andares recuados com escadaria centralizada nos quatro lados e santuario
-com cupula; torre cilindrica com cone; muralha com portao em arco e
-torres cilindricas; ponte em arco sobre canal; ruina com colunas
-quebradas.
+Familias: casa entropica com parede grossa, interior e telhado proprio;
+mercado abobadado com colunas, mezanino, escada e tendas detalhadas;
+palacio com cupula, dois pisos e escada larga; zigurate como piramide
+quadrilatera de andares recuados com escadaria centralizada nos quatro
+lados e santuario com parede espessa e cupula; torre adaptativa por
+papel, com piso, escada em caracol, galeria e passarela ate a muralha;
+muralha com portao em arco, caminho de ronda e torres; ponte em arco
+sobre canal; ruina com piso quebrado, resto de escada e colunas.
 
 ![Centro e zigurate](amostras/centro-zigurate.png)
 
@@ -102,15 +106,23 @@ gigante solta nem cidade so para o lado.
   encostados na estrutura de proposito.
 - Conectividade por BFS no grafo de ruas, passeio do cais, pontes e
   portas: 478 de 478 conectados. Canal so atravessa onde tem ponte.
-- 335345 vertices, 175837 triangulos no LOD0 e 121109 no LOD1.
+- 3729 vaos e 3729 vaos unicos, 452 telhados e 452 telhados unicos,
+  166 tendas e 166 tendas unicas. Unicidade e registro quantizado,
+  conferido no manifesto, nao esperanca de sorteio continuo.
+- 624327 vertices depois da solda de vertice exatamente igual,
+  537362 triangulos no LOD0 e 192662 no LOD1. Orcamento da fase no
+  `validar.sh`: ate 560000 no LOD0 e 210000 no LOD1 nesta capital.
 - Geracao completa com LOD0, LOD1 e prova de determinismo: cerca de
-  0,25 s no manifesto, em 1 nucleo. Hash de malha igual nas duas
-  geracoes.
+  0,55 s no manifesto desta VM. Hash de malha igual nas duas geracoes.
 - Auditoria da malha no manifesto: 0 degeneradas, 0 faces duplicadas.
-- Instancias logicas contadas, iguais nos dois LODs: 5404 ameias,
-  3199 vaos em arco, 632 colunas, 549 colunas com capitel, 83
-  abobadas, 4 escadarias, 2 cupulas, 3 pontes em arco, 34 barras de
-  grade de agua, 36 travessas e 84 montantes de guarda-corpo.
+- Instancias logicas contadas, iguais nos dois LODs: 5212 ameias,
+  3729 vaos em arco, 626 colunas, 543 colunas com capitel, 83
+  abobadas, 4 cupulas, 3 pontes em arco, 530 paredes espessas, 704
+  portas procedurais, 947 folhas de porta, 3025 janelas procedurais,
+  947 pisos interiores, 781 divisorias, 496 escadas interiores, 452
+  telhados proprios, 166 tendas detalhadas, 2850 meios-fios, 6 torres
+  adaptativas, 6 torres conectivas, 6 passarelas e 70 trechos de
+  caminho de ronda.
 - Custo raster medio do Fortran: 1,473911.
 
 Pegada por tipo, raio em metros: capital 400, cidade 330, vila 230,
@@ -127,10 +139,13 @@ Assentamentos no mundo fixture de `validar.sh`, grade 513, lado
 - 6 assentamentos espalhados pelo mundo: 1 capital, 1 cidade, 1 vila,
   2 aldeias e 1 povoado. Capital em 2480,3192, cota base 24,3 m,
   363 objetos e 272 casas so nela.
-- Somados: 1069 objetos, 790 casas unicas, transposicao 0,
-  conectados 1069 de 1069, 298260 triangulos no LOD0 e 226656 no
-  LOD1, cerca de 0,5 s no manifesto, com 5 ligacoes em raiz, 1 ponte
-  estrutural e 1640 zonas de limpeza de arvores.
+- Somados: 1069 objetos, 790 casas unicas, 8180 vaos unicos, 1013
+  telhados unicos, 412 tendas unicas, transposicao 0, conectados 1069
+  de 1069, 1353386 vertices soldados, 1125440 triangulos no LOD0 e
+  381454 no LOD1, cerca de 1,0 s no manifesto desta VM, com 5
+  ligacoes em raiz, 1 ponte estrutural e 1652 zonas de limpeza de
+  arvores. Todo assentamento gera LOD0 e LOD1 de verdade, tambem
+  vila, aldeia e povoado, para interior nao sumir no lugar pequeno.
 - OBJ em coordenadas do mundo, um grupo `o assentamento_<i>_<tipo>`
   por assentamento e um grupo `o caminho_<i>` por ligacao, nos dois
   LODs, capital primeiro.

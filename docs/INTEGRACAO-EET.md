@@ -147,6 +147,10 @@ Um objeto JSON por geracao, formato `marduk-estruturas-v1`:
 - `semente`, `versao_dados`, `hash_dados`: com o que os assentamentos nasceram.
 - `hash_malha`, `deterministico`: prova de que regerar da o mesmo.
 - `objetos`, `casas`, `casas_unicas`: contagem e unicidade.
+- `vaos`, `vaos_unicos`, `telhados`, `telhados_unicos`, `tendas`,
+  `tendas_unicas`: porta, janela, telhado e tenda procedurais com
+  unicidade conferida por registro quantizado. Total igual ao unico
+  e garantia da fase de qualidade, ver `docs/QUALIDADE.md`.
 - `pares_colisao`, `maior_transposicao_m2`: garantia de transposicao
   zero, com o numero de pares conferidos. Par com muro ou ponte nao
   entra na conta, porque os dois nascem encostados na estrutura.
@@ -157,7 +161,13 @@ Um objeto JSON por geracao, formato `marduk-estruturas-v1`:
 - `instancias`: contagem logica por tipo repetido, igual nos dois
   LODs, para instanciamento futuro. Inclui `coluna` e
   `coluna_com_capitel` separados, ameia, barra de grade de agua,
-  travessa e montante de guarda-corpo.
+  travessa e montante de guarda-corpo, e a fase de qualidade:
+  `parede_espessa`, `porta_procedural`, `folha_porta`,
+  `janela_procedural`, `piso_interior`, `divisoria_interior`,
+  `escada_interior`, `telhado_proprio`, `chamine`, `tenda_detalhada`,
+  `meio_fio_rua`, `torre_adaptativa`, `torre_conectiva`,
+  `passarela_torre`, `caminho_ronda` e `farol_torre`. Torre
+  adaptativa, conectiva e passarela fecham uma a uma.
 - `estilo`, `nucleos_aplicados`, `nucleos_total`: preset usado e
   nucleos da geracao, fracao aplicada sobre o total da maquina.
 - `hardware`: perfil CPU-only aplicado, origem da escolha,
@@ -212,12 +222,14 @@ que o Marduk assina, somadas de todos os assentamentos.
 
 LOD0 e LOD1 sao os mesmos assentamentos: mesma semente, mesmos
 objetos, mesmas portas, mesma conectividade, mesmos grupos OBJ na
-mesma ordem. Capital e cidade tem LOD0 e LOD1 de verdade; vila, aldeia
-e povoado usam a malha LOD1 nos dois arquivos, para o pacote nao
-explodir com dezenas de assentamentos. LOD1 reduz segmento de curva e
-aneis de cupula e troca ameia por parapeito continuo. Trocar de lod
-nao muda colisao nem grafo, so detalhe de silhueta. Distancia de troca
-e decisao do EET, o Marduk so entrega os dois.
+mesma ordem. Todo assentamento tem LOD0 e LOD1 de verdade, tambem
+vila, aldeia e povoado, para parede espessa, vao real e interior nao
+sumirem no lugar pequeno. LOD1 mantem casca externa com arremate de
+topo, quadro e folha simplificados, piso e rampa, e reduz segmento
+de curva, aneis de cupula e ameia. Trocar de lod nao muda colisao nem
+grafo, so detalhe de silhueta. Distancia de troca e decisao do EET,
+o Marduk so entrega os dois. Vertice exatamente igual e soldado antes
+de gravar, nos dois arquivos, sem mudar face, grupo nem normal.
 
 ## O que ainda nao e contrato
 
@@ -230,7 +242,9 @@ e decisao do EET, o Marduk so entrega os dois.
 - Bioma por lote alem de temperatura e umidade na nota do sitio: estilo
   e escolha de quem gera, nao derivado automatico do bioma ainda.
 - UV e textura: material por nome, sem UV.
-- Interior de predio, porta que abre, streaming por chunk.
+- Colisao e navegacao interior, porta que abre com interacao e
+  streaming por chunk. Interior visual, piso, divisoria e escada ja
+  sao geometria entregue; andar dentro e prova do EET.
 - Instanciamento de GPU: a contagem de instancias ja sai no manifesto,
   a geometria repetida ainda vai expandida.
 - Transmissao pelo Temenanki: o binario e o manifesto sao o pacote

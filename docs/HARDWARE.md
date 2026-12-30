@@ -54,7 +54,8 @@ concordarem em heap, preview e teto de threads.
 
 Threads: o teto do perfil manda mesmo com `--nucleos` explicito.
 Para usar mais threads, sobe o perfil. Com thread sobrando, LOD0 e
-LOD1 de capital e cidade geram em paralelo, a escrita dos dois LODs
+LOD1 de capital e cidade geram em paralelo, assentamento pequeno gera
+os dois LODs em sequencia, a escrita dos dois LODs
 roda em paralelo, o raster Fortran usa OpenMP na grade grande e o
 preview Java pinta faixas horizontais exclusivas em paralelo. Tudo
 deterministico: cada pixel e cada celula tem um dono so, e o RNG e
@@ -71,6 +72,9 @@ o teto de threads e `OMP_NUM_THREADS`.
 - Vetores grandes sao soltos assim que viram custo ou media.
 - Auditoria de face duplicada ordena um vetor de chaves, sem no de
   arvore por triangulo.
+- Vertice exatamente igual e soldado antes de gravar, na ordem da
+  primeira ocorrencia: OBJ e binario nao carregam o mesmo canto
+  milhoes de vezes e a saida continua deterministica.
 - OBJ e binario MARDUK03 saem em fluxo, sem montar o arquivo
   inteiro na memoria, e normal de face e calculada na hora.
 - Preview Java guarda malha em arrays primitivos empacotados,

@@ -3,8 +3,9 @@
 # Uso: ./validar.sh
 # Roda o binario duas vezes na mesma semente e compara hash de malha e
 # de dados entre execucoes, alem das garantias que o EET pode cobrar:
-# deterministico, transposicao zero, todo mundo conectado, casa unica
-# e malha sem degenerada nem face duplicada. Depois gera um mundo
+# deterministico, transposicao zero, todo mundo conectado, casa, vao,
+# telhado e tenda unicos, instancias de qualidade presentes, orcamento
+# de triangulos da fase e malha sem degenerada nem face duplicada. Depois gera um mundo
 # fixture pequeno no formato real do Enki pelo proprio binario, assenta
 # os assentamentos nele duas vezes e confere coordenadas mundo_enki,
 # quantidade e tipos variados, grupos OBJ nos dois LODs, soma dos
@@ -46,12 +47,45 @@ falha() {
     exit 1
 }
 
-for c in hash_malha hash_dados objetos casas casas_unicas triangulos triangulos_lod1; do
+for c in hash_malha hash_dados objetos casas casas_unicas vaos vaos_unicos \
+        telhados telhados_unicos tendas tendas_unicas triangulos triangulos_lod1; do
     a=$(campo "$c" "$TMP_VALIDAR/manifesto-1.json")
     b=$(campo "$c" "$TMP_VALIDAR/manifesto-2.json")
     [ -n "$a" ] && [ "$a" = "$b" ] || falha "campo $c difere entre execucoes: $a contra $b"
 done
 echo "determinismo entre execucoes ok: hash_malha $(campo hash_malha saida/manifesto.json)"
+
+# Fase de qualidade arquitetonica: vao, telhado e tenda sao unicos
+# por registro quantizado, nao por esperanca de sorteio continuo.
+# Instancia logica tem que existir no manifesto e torre adaptativa,
+# conectiva e passarela tem que fechar uma a uma. Orcamento e teto
+# medido com folga curta: qualidade nova nao entra estourando a fase.
+conferir_qualidade() {
+    manifesto=$1; rotulo=$2; teto_lod0=$3; teto_lod1=$4
+    for par in "vaos vaos_unicos" "telhados telhados_unicos" "tendas tendas_unicas"; do
+        set -- $par
+        [ "$(campo "$1" "$manifesto")" = "$(campo "$2" "$manifesto")" ] \
+            || falha "$rotulo com $1 repetido: $(campo "$1" "$manifesto") contra $(campo "$2" "$manifesto") unicos"
+        [ "$(campo "$1" "$manifesto")" -gt 0 ] || falha "$rotulo sem $1"
+    done
+    for instancia in parede_espessa porta_procedural folha_porta \
+            janela_procedural piso_interior divisoria_interior \
+            escada_interior telhado_proprio tenda_detalhada meio_fio_rua \
+            torre_adaptativa torre_conectiva passarela_torre caminho_ronda; do
+        valor=$(campo "$instancia" "$manifesto")
+        [ -n "$valor" ] && [ "$valor" -gt 0 ] \
+            || falha "$rotulo sem instancia $instancia"
+    done
+    [ "$(campo torre_adaptativa "$manifesto")" = "$(campo torre_conectiva "$manifesto")" ] \
+        || falha "$rotulo com torre adaptativa sem ligacao"
+    [ "$(campo torre_conectiva "$manifesto")" = "$(campo passarela_torre "$manifesto")" ] \
+        || falha "$rotulo com torre conectiva sem passarela"
+    [ "$(campo triangulos "$manifesto")" -le "$teto_lod0" ] \
+        || falha "$rotulo estourou orcamento LOD0: $(campo triangulos "$manifesto") acima de $teto_lod0"
+    [ "$(campo triangulos_lod1 "$manifesto")" -le "$teto_lod1" ] \
+        || falha "$rotulo estourou orcamento LOD1: $(campo triangulos_lod1 "$manifesto") acima de $teto_lod1"
+    echo "qualidade $rotulo ok: vaos $(campo vaos "$manifesto") unicos, telhados $(campo telhados "$manifesto") unicos, tendas $(campo tendas "$manifesto") unicas, triangulos $(campo triangulos "$manifesto") e LOD1 $(campo triangulos_lod1 "$manifesto")"
+}
 
 [ "$(campo deterministico saida/manifesto.json)" = "true" ] || falha "manifesto diz nao deterministico"
 [ "$(campo maior_transposicao_m2 saida/manifesto.json)" = "0" ] || falha "transposicao maior que zero"
@@ -62,6 +96,7 @@ echo "determinismo entre execucoes ok: hash_malha $(campo hash_malha saida/manif
 [ "$(campo degeneradas saida/manifesto.json)" = "0" ] || falha "face degenerada na malha"
 [ "$(campo faces_duplicadas saida/manifesto.json)" = "0" ] || falha "face duplicada na malha"
 echo "garantias ok: transposicao 0, conectados $(campo conectados saida/manifesto.json) de $(campo total_conectividade saida/manifesto.json), casas unicas $(campo casas_unicas saida/manifesto.json)"
+conferir_qualidade saida/manifesto.json local 560000 210000
 
 for f in saida/cidade.obj saida/cidade.mtl saida/cidade.bin \
          saida/cidade-lod1.obj saida/cidade-lod1.mtl saida/cidade-lod1.bin \
@@ -104,6 +139,10 @@ done
     || falha "objeto desconectado nos assentamentos do mundo"
 [ "$(campo casas "$MANIFESTO_MUNDO")" = "$(campo casas_unicas "$MANIFESTO_MUNDO")" ] \
     || falha "casa repetida nos assentamentos do mundo"
+conferir_qualidade "$MANIFESTO_MUNDO" mundo 1200000 410000
+# Segunda geracao so provava determinismo. Com interior e vao real,
+# dois mundos inteiros no tmpfs pequeno enchem antes do centro manual.
+rm -rf "$MUNDO2"
 QUANTIDADE=$(campo quantidade_assentamentos "$MANIFESTO_MUNDO")
 [ "$QUANTIDADE" -ge 6 ] \
     || falha "fixture de 4096 m devia ter 6 ou mais assentamentos, tem $QUANTIDADE"
@@ -230,15 +269,14 @@ REJEITADOS_RIO=$(campo lotes_rejeitados_terreno "$TMP_VALIDAR/saida-rio/manifest
 [ "$REJEITADOS_RIO" -gt 0 ] \
     || falha "centro no rio devia rejeitar lote pelo terreno"
 echo "centro manual ok: capital em 2500,2048 com $REJEITADOS_RIO lotes rejeitados pelo terreno"
+rm -rf "$TMP_VALIDAR/saida-rio"
 # Capital longe do rio natural: corrego artificial volta e liga na fonte.
 ./target/release/marduk --bin "$FIXTURE" --centro 1200,3200 \
     --saida "$TMP_VALIDAR/saida-corrego" >/dev/null 2>&1
 grep -q '"corrego_ligado":true' "$TMP_VALIDAR/saida-corrego/manifesto.json" \
     || falha "capital longe do rio devia ter corrego ligado a fonte"
 echo "corrego ok: longe do rio natural o corrego artificial liga na fonte"
-# Saidas ja conferidas saem do tmp: quatro mundos somam centenas de
-# MB e tmpfs pequeno enche no meio da validacao.
-rm -rf "$MUNDO2" "$TMP_VALIDAR/saida-rio" "$TMP_VALIDAR/saida-corrego"
+rm -rf "$TMP_VALIDAR/saida-corrego"
 
 # Bin invalido: erro limpo, codigo nonzero, sem panic.
 printf 'lixo' > "$TMP_VALIDAR/lixo.bin"
@@ -283,6 +321,9 @@ MANIFESTO_MINIMO="$TMP_VALIDAR/saida-minimo/manifesto.json"
     || falha "objeto desconectado no perfil minimo"
 [ "$(campo deterministico "$MANIFESTO_MINIMO")" = "true" ] \
     || falha "perfil minimo nao deterministico"
+# Sem teto aqui: capital nunca e cortada e o estouro do perfil
+# minimo vai declarado. Unicidade e instancia valem igual.
+conferir_qualidade "$MANIFESTO_MINIMO" minimo 999999999 999999999
 echo "perfil minimo ok: $(campo quantidade_assentamentos "$MANIFESTO_MINIMO") assentamentos, 1 nucleo, garantias de pe"
 rm -rf "$TMP_VALIDAR/saida-minimo"
 

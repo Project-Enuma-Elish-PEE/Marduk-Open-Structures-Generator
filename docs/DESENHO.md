@@ -204,14 +204,17 @@ assentada. Lote sobre agua, rio acima de 0,30, mascara fora, altura no
 mar ou declive acima de 0,55 nao nasce e e contado em
 `lotes_rejeitados_terreno`, somado de todos os assentamentos.
 
-Desempenho manda no desenho: capital e cidade geram LOD0 e LOD1, vila,
-aldeia e povoado geram so a malha LOD1 e repetem nos dois arquivos. A
-prova de determinismo interna regenera so a capital e compara o hash;
-o `validar.sh` ainda compara o hash da malha inteira entre execucoes.
+Qualidade manda no desenho: todo assentamento gera LOD0 e LOD1 de
+verdade, tambem vila, aldeia e povoado, porque parede espessa, vao
+real e interior nao podem sumir no assentamento pequeno. A prova de
+determinismo interna regenera so a capital e compara o hash; o
+`validar.sh` ainda compara o hash da malha inteira entre execucoes.
 Na fixture de 4096 m, semente 7 e estilo costeiro, sao 6
-assentamentos, 1069 objetos, 790 casas unicas, transposicao 0,
-conectados 1069 de 1069, 298260 triangulos no LOD0 e 226656 no LOD1,
-cerca de 0,5 s no manifesto.
+assentamentos, 1069 objetos, 790 casas unicas, 8180 vaos unicos, 1013
+telhados unicos, 412 tendas unicas, transposicao 0, conectados 1069
+de 1069, 1353386 vertices soldados, 1125440 triangulos no LOD0 e
+381454 no LOD1, cerca de 1,0 s no manifesto desta VM. Orcamento da
+fase no `validar.sh`: ate 1200000 no LOD0 e 410000 no LOD1 na fixture.
 
 ## Estilo e nucleos
 
@@ -248,14 +251,18 @@ nem de perfil. Tabela completa, fallbacks e endian em
 
 ## LOD
 
-LOD0 e o assentamento cheio. LOD1 e o mesmo assentamento, mesma
-semente, mesmos objetos e mesma conectividade, com menos segmentos nas
-curvas, cupula com menos aneis e ameia trocada por parapeito continuo
-para nao sumir em pop. Na cidade local da semente 7: 175837
-triangulos no LOD0, 121109 no LOD1. Com mundo, capital e cidade tem os dois LODs
-de verdade e os assentamentos menores repetem a malha LOD1 nos dois
-arquivos. LOD nao e outro assentamento, e a mesma forma com menos
-detalhe, gerada pela mesma gramatica com o parametro de lod.
+LOD0 e o assentamento cheio: casca interna, abertura real, tabua,
+montante, divisoria, degrau e detalhe fino. LOD1 e o mesmo
+assentamento, mesma semente, mesmos objetos e mesma conectividade,
+com casca externa e arremate de topo, quadro e folha simplificados,
+rampa no lugar do degrau, menos segmentos nas curvas, cupula com
+menos aneis e ameia trocada por parapeito continuo para nao sumir em
+pop. Contagem logica de instancia e igual nos dois. Na cidade local
+da semente 7: 537362 triangulos no LOD0, 192662 no LOD1 e 624327
+vertices depois da solda de vertice exatamente igual. Com mundo, todo
+assentamento tem os dois LODs de verdade. LOD nao e outro
+assentamento, e a mesma forma com menos detalhe, gerada pela mesma
+gramatica com o parametro de lod.
 
 ## Rede em raiz, corrego e limpeza de arvores
 
