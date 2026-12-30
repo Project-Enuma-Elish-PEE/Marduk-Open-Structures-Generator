@@ -209,7 +209,16 @@ if command -v "$JAVAC_BIN" >/dev/null 2>&1 && command -v "$JAVA_BIN" >/dev/null 
     "$JAVA_BIN" -Djava.awt.headless=true -cp java/out Marduk \
         --interface-png /tmp/marduk-interface-minima.png 1020 680
     [ -s /tmp/marduk-interface-minima.png ] || falha "interface minima nao renderizou"
-    echo "java ok: interface compila e renderiza, mapa e isometrico renderizam"
+    "$JAVA_BIN" -Djava.awt.headless=true -cp java/out Marduk \
+        --interface-png /tmp/marduk-interface-estreita.png 800 600
+    [ -s /tmp/marduk-interface-estreita.png ] || falha "interface estreita nao renderizou"
+    "$JAVA_BIN" -Djava.awt.headless=true -cp java/out Marduk --teste-interface \
+        || falha "autoteste da interface falhou"
+    "$JAVA_BIN" -Djava.awt.headless=true -cp java/out PreviewEditor \
+        saida/cidade.obj saida/cidade.mtl \
+        --janela-png /tmp/marduk-preview-janela.png 920 620
+    [ -s /tmp/marduk-preview-janela.png ] || falha "janela do preview nao renderizou"
+    echo "java ok: interface compila, renderiza em tres tamanhos e passa no autoteste, mapa, isometrico e preview renderizam"
 else
     echo "java nao encontrado, preview nao conferido nesta maquina"
 fi

@@ -46,14 +46,19 @@ o EET prova os tres juntos. Nenhum deles finge o trabalho do outro.
 - Fortran via FFI, `fortran/raster.f90`: raster numerico de declive,
   curvatura, custo de estrada e cota e profundidade de fundacao. Arrays
   lineares contiguos, sem alocacao, chamado do Rust por `bind(C)`.
-- Java, `java/Marduk.java`: interface Swing completa, selecionar o
-  `enki.bin`, semente, pesos com editor, estilo, nucleos, saida, centro
-  da capital automatico ou manual, gerar com log ao vivo, mapa do mundo
-  amostrado com todos os assentamentos marcados pelo nome, preview
-  isometrico, salvar o pacote e abrir
-  no EET. `java/PreviewEditor.java` guarda o render isometrico com
-  z-buffer e auto-centro pelo bbox, reusado pela interface. Salvar peso
-  sobe a versao dos dados. Java nao gera geometria, so mostra e edita.
+- Java, `java/Marduk.java`: interface Swing completa em tres passos,
+  mundo, geracao e saida com EET. Selecionar o `enki.bin` ou cidade
+  local, semente, pesos com editor validado, estilo, nucleos, centro da
+  capital automatico ou manual, gerar com progresso, cancelar e log ao
+  vivo, KPIs do manifesto, mapa do mundo amostrado com assentamentos,
+  legenda, norte e escala, preview isometrico com angulo, zoom e modo
+  costas, salvar o pacote e abrir no EET. Tema escuro unico nas duas
+  janelas, rotulo associado, mnemonico e tooltip em cada controle.
+  `java/PreviewEditor.java` guarda o render isometrico com z-buffer,
+  vertice projetado uma vez so e auto-centro pelo bbox, reusado pela
+  interface, e a janela standalone de preview e pesos. Salvar peso
+  valida a tabela e sobe a versao dos dados. Java nao gera geometria,
+  so mostra e edita.
 - Dados, `dados/pesos.csv`: peso base, peso de centro, peso de margem e
   custo por arquetipo, com versao e hash no manifesto.
 - Validacao estatistica separada: `saida/validacao.csv` com peso, custo
@@ -147,17 +152,21 @@ Um comando, com deteccao de toolchain como na Ishtar:
 ./validar.sh        # determinismo, garantias e assentamentos no fixture
 ```
 
-Na interface: escolha o `enki.bin`, confira semente, pesos, estilo,
-nucleos, pasta de saida e centro da capital automatico ou manual,
-aperte Gerar e acompanhe o log, que lista cada assentamento com tipo,
-terreno e coordenadas. As abas mostram o mapa do mundo com todos os
-assentamentos marcados pelo nome e o isometrico centrado pelo bbox.
-Salvar saida copia o pacote
-para a pasta escolhida. Abrir no EET roda o `run.sh` da pasta do EET,
-detectada em `../Enuma-Elish-Tests`, com o comando editavel
-`./run.sh {mundo} --marduk {cidade}` sem travar a interface. O
-`--marduk` e obrigatorio na forma padrao: sem ele o EET nao sabe
-que o caminho da cidade nao e o binario dele.
+Na interface, o fluxo e numerado: 1 escolha o `enki.bin` ou fique na
+cidade local, 2 confira semente, pesos, estilo, nucleos e centro da
+capital automatico ou manual, 3 confira pasta de saida e do EET.
+Aperte Gerar tudo e acompanhe progresso, KPIs e o log, que lista cada
+assentamento com tipo, terreno e coordenadas. Campo invalido aponta o
+proprio campo antes de chamar o binario, e Cancelar interrompe o
+processo. As abas mostram o mapa do mundo com assentamentos pelo nome,
+legenda, norte e escala, o isometrico com angulo, zoom e costas, e o
+log. Salvar saida copia o pacote para a pasta escolhida, pedindo
+confirmacao antes de sobrescrever. Abrir no EET roda o `run.sh` da
+pasta do EET, detectada em `../Enuma-Elish-Tests`, com o comando
+editavel `./run.sh {mundo} --marduk {cidade}` sem travar a interface.
+Caminho com espaco continua um argumento so. O `--marduk` e obrigatorio
+na forma padrao: sem ele o EET nao sabe que o caminho da cidade nao e
+o binario dele.
 
 Na CLI, `--bin` assenta capital, cidades, vilas, aldeias e povoados
 pelos sitios viaveis do mundo, `--centro x,z` forca o centro da
