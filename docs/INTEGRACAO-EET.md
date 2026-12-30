@@ -178,6 +178,11 @@ Um objeto JSON por geracao, formato `marduk-estruturas-v1`:
   estouro de objetos, vertices e triangulos contra o orcamento.
   Arquivo continua little-endian em qualquer hospedeiro, SPARC
   big-endian incluido. Detalhe em `docs/HARDWARE.md`.
+- `rotas_pedestre_testadas`, `segmentos_pedestre_testados` e
+  `cruzamentos_pedestre_construcao`: auditoria geometrica da rota
+  de cada objeto conectado ate a praca, amostrada contra as
+  pegadas com raio de 0,32 m. Cruzamento zero e garantia do
+  gerador; colisao do player continua sendo do EET.
 - `lotes_rejeitados_terreno`: lotes que nao nasceram por agua, rio,
   mascara ou declive do mundo, somados de todos os assentamentos.
   Zero sem mundo e zero em sitio bom.

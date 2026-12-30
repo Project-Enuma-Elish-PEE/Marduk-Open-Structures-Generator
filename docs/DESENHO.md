@@ -124,6 +124,22 @@ os objetos. O manifesto publica conectados e total; na semente 7, 478
 de 478, e o mesmo nas sementes 1 a 10 e 42, com transposicao 0 e casa
 unica igual ao total de casas em todas elas.
 
+Conectado no BFS nao basta: cada rota da porta ate a praca e
+amostrada segmento a segmento contra as pegadas, com raio de
+0,32 m, o mesmo da capsula do player no EET. Porta so liga em no
+de rua com o trecho de saida livre, aresta de avenida que
+atravessa construcao sai do grafo, inicio fica fora de pegada e
+torre liga pela passarela ate a ronda. O manifesto publica
+`rotas_pedestre_testadas`, `segmentos_pedestre_testados` e
+`cruzamentos_pedestre_construcao`, e o validar cobra cruzamento
+zero. Ideia reimplementada do teste de caminhos de pedestre da
+cidade do Space3d (Apache-2.0), sem codigo dele. O lote
+recursivo, a altura por gaussiana de centro e a parede
+compartilhada escondida de la nao entraram: quadra de 30 m com
+quatro sublotes, escala humana mesopotamica e parede espessa com
+interior ja resolvem melhor aqui, e trocar quebraria margem de
+rio, borda e unicidade por objeto.
+
 O canal segue curva de nivel com rua de margem, porto, cais e
 comporta nas pontas, declive suave para fora e lote fora da varzea. So
 atravessa onde tem ponte. Rua sem ponte termina no cais. O grafo segue

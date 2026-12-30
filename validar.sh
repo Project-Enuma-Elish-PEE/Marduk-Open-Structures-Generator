@@ -112,6 +112,10 @@ conferir_disposicao() {
     || falha "objeto desconectado no grafo"
 [ "$(campo casas saida/manifesto.json)" = "$(campo casas_unicas saida/manifesto.json)" ] \
     || falha "casa repetida"
+[ "$(campo rotas_pedestre_testadas saida/manifesto.json)" = "$(campo conectados saida/manifesto.json)" ] \
+    || falha "rota de pedestre nao testada para todo conectado"
+[ "$(campo cruzamentos_pedestre_construcao saida/manifesto.json)" = "0" ] \
+    || falha "rota de pedestre atravessando construcao"
 [ "$(campo degeneradas saida/manifesto.json)" = "0" ] || falha "face degenerada na malha"
 [ "$(campo faces_duplicadas saida/manifesto.json)" = "0" ] || falha "face duplicada na malha"
 echo "garantias ok: transposicao 0, conectados $(campo conectados saida/manifesto.json) de $(campo total_conectividade saida/manifesto.json), casas unicas $(campo casas_unicas saida/manifesto.json)"
@@ -162,6 +166,10 @@ done
     || falha "objeto desconectado nos assentamentos do mundo"
 [ "$(campo casas "$MANIFESTO_MUNDO")" = "$(campo casas_unicas "$MANIFESTO_MUNDO")" ] \
     || falha "casa repetida nos assentamentos do mundo"
+[ "$(campo rotas_pedestre_testadas "$MANIFESTO_MUNDO")" = "$(campo conectados "$MANIFESTO_MUNDO")" ] \
+    || falha "rota de pedestre do mundo nao testada para todo conectado"
+[ "$(campo cruzamentos_pedestre_construcao "$MANIFESTO_MUNDO")" = "0" ] \
+    || falha "rota de pedestre do mundo atravessando construcao"
 conferir_qualidade "$MANIFESTO_MUNDO" mundo 1200000 410000
 conferir_disposicao "$MANIFESTO_MUNDO" mundo
 # Capital da fixture tem rio natural dentro da muralha: canal e

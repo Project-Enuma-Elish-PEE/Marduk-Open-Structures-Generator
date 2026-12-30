@@ -108,7 +108,13 @@ gigante solta nem cidade so para o lado.
 - Conectividade por BFS no grafo de ruas, passeio do cais, pontes
   pelas duas margens, caminho de ronda e portas com rua perto:
   455 de 455 conectados. Canal e muralha so atravessam onde tem
-  ponte ou portao.
+  ponte ou portao. Rota de pedestre auditada na geometria, ideia
+  reimplementada do teste de caminhos da cidade do Space3d
+  (Apache-2.0), sem codigo dele: 455 rotas e 677 segmentos
+  amostrados contra as pegadas, 0 cruzamentos com construcao.
+  Aresta de avenida que atravessava palacio, torre ou zigurate
+  saiu do grafo e a rota contorna pela quadra vizinha; torre
+  conecta pela passarela ate a ronda.
 - Faixa de protecao de 15 m das margens livre: 0 construcoes na
   faixa, menor distancia medida da pegada a margem de 17,84 m,
   menor margem de casa ate a borda de 35,07 m e 26 lotes

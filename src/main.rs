@@ -4552,7 +4552,36 @@ fn muralha(m:&mut Mesh,fundacao:&dyn Fn(f32,f32)->f32,lod:u8,base:f32,
     }
 }
 
-fn conectividade(objs:&[Objeto],ctx:&Contexto,semente:u64)->(usize,usize) {
+// Auditoria de pedestre inspirada no teste de caminhos da cidade
+// do Space3d (Apache-2.0), reimplementada aqui sem codigo dele:
+// nao basta BFS dizer conectado, o segmento que o pedestre anda
+// nao pode atravessar pegada de construcao. Raio de 0,32 m e o
+// mesmo da capsula do player no EET. Muro e ponte sao
+// infraestrutura caminhavel ou de borda e ficam fora da conta,
+// como na transposicao.
+fn segmento_pedestre_livre(a:(f32,f32),b:(f32,f32),objs:&[Objeto],
+                           ignorar:Option<usize>)->bool {
+    let comprimento=(b.0-a.0).hypot(b.1-a.1);
+    let passos=((comprimento/0.5).ceil() as usize).max(1);
+    for passo in 0..=passos {
+        let t=passo as f32/passos as f32;
+        let x=a.0+(b.0-a.0)*t;
+        let z=a.1+(b.1-a.1)*t;
+        for (i,o) in objs.iter().enumerate() {
+            if Some(i)==ignorar || o.tipo=="muro" || o.tipo=="ponte" {
+                continue;
+            }
+            if (x-o.x).abs()<o.w/2.0+0.32
+                && (z-o.z).abs()<o.d/2.0+0.32 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn conectividade(objs:&[Objeto],ctx:&Contexto,semente:u64)
+    ->(usize,usize,usize,usize,usize) {
     let perfil=ctx.perfil;
     let canal=ctx.canal_ativo(); let canal_z=perfil.canal_z();
     let pontes=perfil.pontes(); let grade=perfil.grade();
@@ -4734,21 +4763,27 @@ fn conectividade(objs:&[Objeto],ctx:&Contexto,semente:u64)->(usize,usize) {
         }
     }
     if nos.is_empty() {
-        return (0,objs.len());
+        return (0,objs.len(),0,0,0);
     }
     let base=nos.len();
     for o in objs { nos.push(o.porta); adj.push(Vec::new()); }
     for (k,o) in objs.iter().enumerate() {
-        // Porta so conecta se a rua passa perto dela de verdade.
-        // Ligar na rua mais proxima a qualquer distancia declarava
-        // conectado objeto ilhado no meio do rio.
-        let mut melhor:Option<usize>=None; let mut dist=f32::MAX;
-        for (i,no) in nos.iter().enumerate().take(base) {
-            let d=(no.0-o.porta.0).powi(2)+(no.1-o.porta.1).powi(2);
-            if d<dist {dist=d;melhor=Some(i);} }
-        if dist<=26.0f32.powi(2) {
-            if let Some(melhor)=melhor {
-                liga(&mut adj,base+k,melhor);
+        // Porta so conecta se a rua passa perto dela de verdade e
+        // o trecho porta ate a rua esta livre de construcao.
+        // Ligar no no mais proximo sem olhar o segmento declarava
+        // conectado objeto cuja saida atravessava o vizinho.
+        let mut candidatos:Vec<(f32,usize)>=nos.iter().enumerate()
+            .take(base)
+            .map(|(i,no)| ((no.0-o.porta.0).powi(2)
+                           +(no.1-o.porta.1).powi(2),i))
+            .filter(|(d,_)| *d<=26.0f32.powi(2))
+            .collect();
+        candidatos.sort_by(|a,b| a.0.partial_cmp(&b.0)
+            .unwrap_or(Ordering::Equal));
+        for (_,i) in candidatos {
+            if segmento_pedestre_livre(o.porta,nos[i],objs,Some(k)) {
+                liga(&mut adj,base+k,i);
+                break;
             }
         }
     }
@@ -4770,6 +4805,21 @@ fn conectividade(objs:&[Objeto],ctx:&Contexto,semente:u64)->(usize,usize) {
             }
         }
     }
+    // Torre conecta pela passarela ate a ronda da muralha, nao
+    // so pela porta no chao: torre de canto e de meio tem a
+    // porta a mais de 26 m de no de rua livre, e a ligacao real
+    // dela e a passarela no topo.
+    if perfil.muralha {
+        for (k,o) in objs.iter().enumerate() {
+            if o.tipo!="torre" { continue; }
+            for &i in &ronda {
+                let (x,z)=nos[i];
+                if (x-o.x).hypot(z-o.z)<=48.0 {
+                    liga(&mut adj,base+k,i);
+                }
+            }
+        }
+    }
     // Ponte conecta pelas duas margens: cada ponta liga no no de
     // rua perto dela e em objeto cuja porta encosta na ponta, como
     // o muro oeste da capital, alcancado pela ponte sobre o rio.
@@ -4781,13 +4831,18 @@ fn conectividade(objs:&[Objeto],ctx:&Contexto,semente:u64)->(usize,usize) {
             [(o.x,o.z-o.d/2.0),(o.x,o.z+o.d/2.0)]
         };
         for ponta in pontas {
-            let mut melhor:Option<usize>=None; let mut dist=f32::MAX;
-            for (i,no) in nos.iter().enumerate().take(base) {
-                let d=(no.0-ponta.0).powi(2)+(no.1-ponta.1).powi(2);
-                if d<dist {dist=d;melhor=Some(i);} }
-            if dist<=48.0f32.powi(2) {
-                if let Some(melhor)=melhor {
-                    liga(&mut adj,base+k,melhor);
+            let mut candidatos:Vec<(f32,usize)>=nos.iter().enumerate()
+                .take(base)
+                .map(|(i,no)| ((no.0-ponta.0).powi(2)
+                               +(no.1-ponta.1).powi(2),i))
+                .filter(|(d,_)| *d<=48.0f32.powi(2))
+                .collect();
+            candidatos.sort_by(|a,b| a.0.partial_cmp(&b.0)
+                .unwrap_or(Ordering::Equal));
+            for (_,i) in candidatos {
+                if segmento_pedestre_livre(ponta,nos[i],objs,Some(k)) {
+                    liga(&mut adj,base+k,i);
+                    break;
                 }
             }
             for (j,outro) in objs.iter().enumerate() {
@@ -4798,12 +4853,57 @@ fn conectividade(objs:&[Objeto],ctx:&Contexto,semente:u64)->(usize,usize) {
             }
         }
     }
-    let inicio=indice.get(&(0,0)).copied().unwrap_or(0);
+    // Aresta de rua que atravessa construcao nao e caminho de
+    // pedestre: avenida em linha reta cruzava palacio, torre e
+    // zigurate no grafo, e o BFS usava o atalho por dentro deles.
+    // Fora a aresta, a rota contorna pela quadra vizinha. Ronda
+    // ao longo da muralha e ligacao de muro e ponte ficam, sao
+    // infraestrutura com passarela propria.
+    {
+        let mut permitidas:BTreeSet<(usize,usize)>=BTreeSet::new();
+        for i in 0..nos.len() {
+            for &j in &adj[i] {
+                if i>=j { continue; }
+                let infra=i>=base && (objs[i-base].tipo=="muro"
+                    || objs[i-base].tipo=="ponte")
+                    || j>=base && (objs[j-base].tipo=="muro"
+                    || objs[j-base].tipo=="ponte");
+                let ronda_lado=perfil.muralha && i<base && j<base
+                    && ((nos[i].0.abs()-perfil.meia).abs()<1.0
+                        && (nos[j].0.abs()-perfil.meia).abs()<1.0
+                        || (nos[i].1.abs()-perfil.meia).abs()<1.0
+                        && (nos[j].1.abs()-perfil.meia).abs()<1.0);
+                let ignorar=if i>=base {Some(i-base)}
+                    else if j>=base {Some(j-base)} else {None};
+                if infra || ronda_lado
+                    || segmento_pedestre_livre(nos[i],nos[j],objs,ignorar) {
+                    permitidas.insert((i,j));
+                }
+            }
+        }
+        for i in 0..nos.len() {
+            adj[i].retain(|&j| permitidas.contains(&(i.min(j),i.max(j))));
+        }
+    }
+    // Inicio na praca, mas fora de pegada: o no do centro pode
+    // cair dentro do zigurate, e rota de pedestre nao nasce
+    // dentro do templo. Vale o no livre mais perto do centro.
+    let inicio=(0..base)
+        .filter(|&i| segmento_pedestre_livre(nos[i],nos[i],objs,None))
+        .min_by(|&a,&b| {
+            let da=nos[a].0.powi(2)+nos[a].1.powi(2);
+            let db=nos[b].0.powi(2)+nos[b].1.powi(2);
+            da.partial_cmp(&db).unwrap_or(Ordering::Equal)
+        })
+        .unwrap_or_else(|| indice.get(&(0,0)).copied().unwrap_or(0));
     let mut visto=vec![false;nos.len()];
+    let mut pai:Vec<Option<usize>>=vec![None;nos.len()];
     let mut fila=VecDeque::from([inicio]); visto[inicio]=true;
     while let Some(i)=fila.pop_front() {
         for j in &adj[i] {
-            if !visto[*j]{visto[*j]=true;fila.push_back(*j);}
+            if !visto[*j]{
+                visto[*j]=true; pai[*j]=Some(i); fila.push_back(*j);
+            }
         }
     }
     for (k,o) in objs.iter().enumerate() {
@@ -4812,7 +4912,35 @@ fn conectividade(objs:&[Objeto],ctx:&Contexto,semente:u64)->(usize,usize) {
                       o.porta.0,o.porta.1);
         }
     }
-    (objs.iter().enumerate().filter(|(k,_)|visto[base+k]).count(),objs.len())
+    // Rota inteira de cada objeto conectado ate a praca,
+    // segmento a segmento, amostrada contra as pegadas. Segmento
+    // repetido entre rotas conta uma vez so.
+    let mut segmentos:BTreeSet<(usize,usize)>=BTreeSet::new();
+    let mut rotas=0usize;
+    for k in 0..objs.len() {
+        if !visto[base+k] { continue; }
+        rotas+=1;
+        let mut atual=base+k;
+        while let Some(anterior)=pai[atual] {
+            segmentos.insert((atual.min(anterior),atual.max(anterior)));
+            atual=anterior;
+        }
+    }
+    let mut cruzamentos=0usize;
+    for &(a,b) in &segmentos {
+        // Segmento da porta ignora a propria construcao, senao a
+        // saida encostada na parede contaria como cruzamento.
+        let ignorar=if a>=base {Some(a-base)}
+            else if b>=base {Some(b-base)} else {None};
+        if !segmento_pedestre_livre(nos[a],nos[b],objs,ignorar) {
+            cruzamentos+=1;
+            eprintln!("rota pedestre cruzando construcao: \
+                       {:.0},{:.0} ate {:.0},{:.0}",
+                      nos[a].0,nos[a].1,nos[b].0,nos[b].1);
+        }
+    }
+    (objs.iter().enumerate().filter(|(k,_)|visto[base+k]).count(),
+     objs.len(),rotas,segmentos.len(),cruzamentos)
 }
 
 fn transposicao(objs:&[Objeto])->(usize,f32) {
@@ -5364,6 +5492,9 @@ fn executar() -> Result<(), String> {
     let mut maior = 0f32;
     let mut alcancados = 0usize;
     let mut total_conectividade = 0usize;
+    let mut rotas_pedestre = 0usize;
+    let mut segmentos_pedestre = 0usize;
+    let mut cruzamentos_pedestre = 0usize;
     let mut rejeitados = 0usize;
     let mut rejeitados_margem = 0usize;
     let mut custo_soma = 0.0f64;
@@ -5413,11 +5544,15 @@ fn executar() -> Result<(), String> {
         let casas = principal.objs.iter()
             .filter(|o| o.tipo == "casa").count();
         let (pares_i, maior_i) = transposicao(&principal.objs);
-        let (alc_i, total_i) = conectividade(&principal.objs, ctx, semente);
+        let (alc_i, total_i, rotas_i, segmentos_i, cruzamentos_i) =
+            conectividade(&principal.objs, ctx, semente);
         pares += pares_i;
         maior = maior.max(maior_i);
         alcancados += alc_i;
         total_conectividade += total_i;
+        rotas_pedestre += rotas_i;
+        segmentos_pedestre += segmentos_i;
+        cruzamentos_pedestre += cruzamentos_i;
         rejeitados += principal.lotes_rejeitados_terreno;
         rejeitados_margem += principal.lotes_rejeitados_margem;
         custo_soma += principal.custo_medio;
@@ -5765,7 +5900,7 @@ fn executar() -> Result<(), String> {
         "{{\n\"formato\":\"marduk-estruturas-v1\",\"semente\":{},\"versao_dados\":{},",
         "\"hash_dados\":\"{:016x}\",\"hash_malha\":\"{:016x}\",\"deterministico\":{},",
         "\"objetos\":{},\"casas\":{},\"casas_unicas\":{},\"vaos\":{},\"vaos_unicos\":{},\"telhados\":{},\"telhados_unicos\":{},\"tendas\":{},\"tendas_unicas\":{},\"pares_colisao\":{},",
-        "\"maior_transposicao_m2\":{},\"conectados\":{},\"total_conectividade\":{},",
+        "\"maior_transposicao_m2\":{},\"conectados\":{},\"total_conectividade\":{},\"rotas_pedestre_testadas\":{},\"segmentos_pedestre_testados\":{},\"cruzamentos_pedestre_construcao\":{},",
         "\"vertices\":{},\"triangulos\":{},\"triangulos_lod1\":{},",
         "\"auditoria\":{{\"degeneradas\":{},\"normais_para_baixo\":{},\"faces_duplicadas\":{}}},",
         "\"custo_raster_medio_fortran\":{:.6},\"instancias\":{{{}}},",
@@ -5778,7 +5913,8 @@ fn executar() -> Result<(), String> {
         total_objetos, total_casas, unicas, total_vaos, registros.vaos.len(),
         total_telhados, registros.telhados.len(), total_tendas,
         registros.tendas.len(), pares, maior, alcancados,
-        total_conectividade,
+        total_conectividade, rotas_pedestre, segmentos_pedestre,
+        cruzamentos_pedestre,
         mesh.v.len(), mesh.t.len(), mesh_lod1.t.len(),
         degeneradas, para_baixo, coplanares,
         custo, instancias.join(","),
@@ -6038,6 +6174,25 @@ mod testes {
         // infraestrutura e fica fora.
         assert_eq!(pares,2);
         assert!(maior>0.0);
+    }
+
+    #[test]
+    fn segmento_pedestre_nao_atravessa_construcao() {
+        let objeto=|tipo:&'static str,x:f32,z:f32,w:f32,d:f32| Objeto{
+            tipo,x,z,w,d,hash:0,porta:(x,z)};
+        let objs=vec![
+            objeto("casa",0.0,0.0,10.0,10.0),
+            objeto("muro",0.0,20.0,30.0,3.0),
+        ];
+        assert!(!segmento_pedestre_livre((-20.0,0.0),(20.0,0.0),
+                                         &objs,None));
+        assert!(segmento_pedestre_livre((-20.0,10.0),(20.0,10.0),
+                                        &objs,None));
+        // Saida da propria casa e ronda sobre o muro nao contam.
+        assert!(segmento_pedestre_livre((0.0,0.0),(20.0,0.0),
+                                        &objs,Some(0)));
+        assert!(segmento_pedestre_livre((-20.0,20.0),(20.0,20.0),
+                                        &objs,None));
     }
 
     #[test]
