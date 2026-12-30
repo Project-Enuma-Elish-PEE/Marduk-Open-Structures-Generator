@@ -294,3 +294,5 @@ Rua, estrutura, praca, canal, muralha e caminho geram zonas em
 `limpeza-arvores.csv`, circulos e segmentos com largura em
 coordenadas do mundo. Quem mostra a cidade apaga arvore do scatter
 dentro dessas zonas, sem tocar pedra, arbusto ou graminea.
+
+Plataforma de assentamento e modificador do amostrador canonico e vai no manifesto, ideia reimplementada do Space3d (Apache-2.0), sem codigo dele.

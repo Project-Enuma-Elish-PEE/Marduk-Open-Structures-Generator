@@ -778,6 +778,12 @@ fn transicao(x: f32, z: f32, perfil: &Perfil) -> f64 {
     let t = ((d - perfil.trans_inicio as f64) / largura).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
+// Altura canonica do assentamento: plataforma e modificador
+// do amostrador, nao achatamento so da malha. Casa, rua,
+// muralha, chao desenhado e manifesto leem esta mesma
+// funcao, entao cidade nao flutua nem afunda quando a
+// regiao detalhada sai de cima dela. Plataformas vao no
+// manifesto para o EET aplicar o mesmo modificador.
 fn altura_terreno(x: f32, z: f32, ctx: &Contexto) -> f64 {
     match &ctx.sitio {
         None => altura_analitica(x, z, &ctx.perfil),
@@ -3417,6 +3423,11 @@ fn executar() -> Result<(), String> {
         resumos.iter().all(|r|r.depth>=0),
         resumos.iter().map(|r|r.depth).max().unwrap_or(0),
         caminhos_json.join(","));
+    let plataformas: Vec<String> = resumos.iter().map(|r| {
+        let p = Perfil::por_tipo(r.tipo);
+        format!("{{\"centro_x\":{:.3},\"centro_z\":{:.3},\"cota_m\":{:.3},\"raio_interno_m\":{:.1},\"transicao_m\":{:.1}}}",
+            r.cx, r.cz, r.cota, p.trans_inicio, p.trans_fim)
+    }).collect();
     let custo = custo_soma / resumos.len().max(1) as f64;
     let manifesto = format!(concat!(
         "{{\n\"formato\":\"marduk-estruturas-v1\",\"semente\":{},\"versao_dados\":{},",
@@ -3429,7 +3440,7 @@ fn executar() -> Result<(), String> {
         "\"estilo\":\"{}\",\"nucleos_aplicados\":{},\"nucleos_total\":{},",
         "\"lotes_rejeitados_terreno\":{},\"quantidade_assentamentos\":{},",
         "\"escala_humana\":{{\"olho_m\":1.75,\"porta_m\":2.4,\"pe_direito_m\":3.6,\"casa_dois_andares_m\":[8.0,9.4],\"quadra_m\":30.0,\"rua_m\":7.0,\"fator_proporcional\":1.25}},",
-        "\"assentamentos\":[{}]{}{},\"tempo_ms\":{}\n}}\n"),
+        "\"plataformas\":[{}],\"assentamentos\":[{}]{}{},\"tempo_ms\":{}\n}}\n"),
         op.semente, versao, hash_dados, hash_mesh(&mesh),
         deterministico,
         total_objetos, total_casas, unicas, pares, maior, alcancados,
@@ -3438,7 +3449,7 @@ fn executar() -> Result<(), String> {
         degeneradas, para_baixo, coplanares,
         custo, instancias.join(","),
         op.estilo.nome, nucleos_aplicados, nucleos_total,
-        rejeitados, resumos.len(), assentamentos.join(","), rede_json, sitio_json,
+        rejeitados, resumos.len(), plataformas.join(","), assentamentos.join(","), rede_json, sitio_json,
         inicio.elapsed().as_millis());
     fs::write(op.saida.join("manifesto.json"), &manifesto)
         .map_err(|e| format!("nao consegui gravar o manifesto: {e}"))?;
