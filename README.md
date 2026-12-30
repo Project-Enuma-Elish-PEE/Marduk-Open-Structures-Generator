@@ -259,3 +259,38 @@ atravessar a propria cidade. Manifesto traz `distancia_agua_m`,
 Com mundo do Enki nao ha disco de chao proprio sobre o terreno:
 rua, praca, cais e corrego assentam sobre o chao dela, sem disco
 verde claro piscando de longe.
+
+## Disposicao, rede em raiz e pontes
+
+Casa nao nasce colada na borda: o centro do lote fica a pelo menos
+42 m da muralha, ou do raio de recorte em assentamento sem muralha.
+A faixa da borda vira quintal, horta e caminho de ronda. Onde o canal
+atravessa a muralha, a base ganha grade de agua com soleira submersa,
+17 barras verticais, tres travessas e marcos laterais.
+
+Se o rio natural do Enki ja passa dentro do assentamento, o corrego
+artificial some para aquele assentamento e a travessia vira ponte.
+Longe do rio, o corrego continua ligando o canal a fonte.
+
+Todos os assentamentos ligam por caminhos em estrutura de raiz. A
+capital comeca em depth 0, todo o resto em depth -1, e so quem esta
+em depth -1 pode ser alvo da proxima ligacao. Cada rodada roda
+Dijkstra multissource a partir da rede pronta, entao o ramal novo
+nasce do tronco mais barato e compartilha raiz em vez de abrir outra
+reta desde a capital. Perto do centro a estrada e elaborada, com
+meio-fio e postes; entre vilas e povoados o caminho e simples, e
+vilas proximas podem ganhar uma trilha extra curta sem mudar depth.
+
+Ponte sobre agua e procedural com dimensionamento declarado, nao
+norma de engenharia: nenhum vao parcial passa de 18 m, pilastras
+entram conforme o vao, altura da viga perto de vao dividido por 18,
+largura da pilastra cresce com vao e largura carregada, tabuleiro
+com flecha leve, longarinas, travessas, encontros nas margens e
+guarda-corpo de 1,1 m com montantes. O manifesto guarda vao,
+largura, altura de viga, pilastras, espacamento, largura de
+pilastra e guarda-corpo de cada ponte.
+
+Rua, estrutura, praca, canal, muralha e caminho geram zonas em
+`limpeza-arvores.csv`, circulos e segmentos com largura em
+coordenadas do mundo. Quem mostra a cidade apaga arvore do scatter
+dentro dessas zonas, sem tocar pedra, arbusto ou graminea.

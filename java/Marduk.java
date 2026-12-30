@@ -150,7 +150,12 @@ public class Marduk {
     static BufferedImage desenharMapa(Mundo m,
                                       List<AssentamentoMapa> assentamentos,
                                       int lado) {
-        return desenharMapa(m, assentamentos, lado, true);
+        return desenharMapa(m, assentamentos, List.of(), lado, true);
+    }
+
+    static class CaminhoMapa {
+        String classe;
+        List<double[]> pontos = new ArrayList<>();
     }
 
     /** Mapa com norte para cima; cada assentamento do manifesto vira um
@@ -158,6 +163,13 @@ public class Marduk {
      * Legenda, norte e escala vao desenhados no canto. */
     static BufferedImage desenharMapa(Mundo m,
                                       List<AssentamentoMapa> assentamentos,
+                                      int lado, boolean nomes) {
+        return desenharMapa(m, assentamentos, List.of(), lado, nomes);
+    }
+
+    static BufferedImage desenharMapa(Mundo m,
+                                      List<AssentamentoMapa> assentamentos,
+                                      List<CaminhoMapa> caminhos,
                                       int lado, boolean nomes) {
         BufferedImage img = new BufferedImage(lado, lado, BufferedImage.TYPE_INT_RGB);
         int[] pixels = ((DataBufferInt) img.getRaster().getDataBuffer()).getData();
@@ -178,6 +190,30 @@ public class Marduk {
                 RenderingHints.VALUE_ANTIALIAS_ON);
         if (assentamentos != null && !assentamentos.isEmpty() && m.mundoM > 0) {
             double escala = lado / m.mundoM;
+            // Rede de caminhos em raiz sob os assentamentos:
+            // estrada central grossa e clara, trilha de vila fina.
+            if (caminhos != null) {
+                for (CaminhoMapa caminho : caminhos) {
+                    boolean central = "estrada_central".equals(caminho.classe);
+                    for (int passagem = 0; passagem < 2; passagem++) {
+                        g.setColor(passagem == 0
+                                ? new Color(45, 34, 24, 220)
+                                : central ? new Color(255, 232, 170)
+                                          : new Color(214, 178, 120));
+                        g.setStroke(new BasicStroke(
+                                (central ? 4.2f : 2.4f) + (passagem == 0 ? 2.2f : 0f),
+                                BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                        for (int i = 1; i < caminho.pontos.size(); i++) {
+                            double[] a = caminho.pontos.get(i - 1);
+                            double[] b = caminho.pontos.get(i);
+                            g.drawLine((int) Math.round(a[0] * escala),
+                                    lado - (int) Math.round(a[1] * escala),
+                                    (int) Math.round(b[0] * escala),
+                                    lado - (int) Math.round(b[1] * escala));
+                        }
+                    }
+                }
+            }
             for (AssentamentoMapa a : assentamentos) {
                 boolean capital = "capital".equals(a.tipo);
                 int cx = (int) Math.round(a.x * escala);
@@ -231,9 +267,11 @@ public class Marduk {
         g.drawString("N", nx - 5, ny + 26);
         if (!temAssentamentos || m.mundoM <= 0) return;
         // Legenda e escala no canto inferior esquerdo.
-        String[] rotulos = {"capital", "cidade, vila, aldeia, povoado", "rio e agua"};
+        String[] rotulos = {"capital", "cidade, vila, aldeia, povoado",
+                "caminho em raiz", "rio e agua"};
         Color[] coresLegenda = {new Color(255, 40, 90),
-                new Color(255, 190, 40), new Color(60, 180, 230)};
+                new Color(255, 190, 40), new Color(255, 232, 170),
+                new Color(60, 180, 230)};
         // Barra de escala: maior valor redondo que cabe em 1/4 do mapa.
         double[] candidatos = {100, 200, 500, 1000, 2000, 5000, 10000, 20000};
         double escolhido = 100;
@@ -247,7 +285,7 @@ public class Marduk {
                     g.getFontMetrics().stringWidth(rotulo) + 44);
         }
         int alturaLinha = fonte + 9;
-        int alturaCaixa = alturaLinha * 3 + 30;
+        int alturaCaixa = alturaLinha * rotulos.length + 30;
         int x0 = 12, y0 = lado - alturaCaixa - 12;
         g.setColor(new Color(16, 20, 27, 200));
         g.fillRoundRect(x0, y0, larguraCaixa, alturaCaixa, 10, 10);
@@ -258,6 +296,11 @@ public class Marduk {
             if (i < 2) {
                 g.drawOval(x0 + 10, cy - 7, 14, 14);
                 g.fillOval(x0 + 15, cy - 2, 4, 4);
+            } else if (i == 2) {
+                g.setStroke(new BasicStroke(3.4f, BasicStroke.CAP_ROUND,
+                        BasicStroke.JOIN_ROUND));
+                g.drawLine(x0 + 8, cy + 3, x0 + 16, cy - 3);
+                g.drawLine(x0 + 16, cy - 3, x0 + 25, cy + 2);
             } else {
                 g.fillRect(x0 + 10, cy - 5, 14, 10);
             }
@@ -304,6 +347,28 @@ public class Marduk {
             a.z = Double.parseDouble(mt.group(4));
             a.raio = Double.parseDouble(mt.group(5));
             lista.add(a);
+        }
+        return lista;
+    }
+
+    static List<CaminhoMapa> caminhosManifesto(String texto) {
+        List<CaminhoMapa> lista = new ArrayList<>();
+        Matcher mt = Pattern.compile(
+                "\\{\"de\":[0-9]+,\"para\":[0-9]+,\"depth\":-?[0-9]+"
+                + ",\"classe\":\"([^\"]*)\"[^}]*?\"pontos\":\\[(.*?)\\]"
+                + ",\"pontes\":").matcher(texto);
+        Pattern numero = Pattern.compile("-?[0-9]+(?:\\.[0-9]+)?");
+        while (mt.find()) {
+            CaminhoMapa caminho = new CaminhoMapa();
+            caminho.classe = mt.group(1);
+            Matcher numeros = numero.matcher(mt.group(2));
+            while (numeros.find()) {
+                double x = Double.parseDouble(numeros.group());
+                if (!numeros.find()) break;
+                double z = Double.parseDouble(numeros.group());
+                caminho.pontos.add(new double[]{x, z});
+            }
+            if (caminho.pontos.size() >= 2) lista.add(caminho);
         }
         return lista;
     }
@@ -355,6 +420,7 @@ public class Marduk {
     Double centroCidadeX;
     Double centroCidadeZ;
     List<AssentamentoMapa> assentamentos = List.of();
+    List<CaminhoMapa> caminhos = List.of();
     volatile Process processoAtual;
     boolean ocupado;
     javax.swing.Timer esperaIso;
@@ -1095,7 +1161,7 @@ costas.setOpaque(false);
     void redesenharMapa() {
         if (mundoAtual == null) return;
         painelMapa.mostrar(desenharMapa(
-                mundoAtual, assentamentos, 900, nomesMapa.isSelected()));
+                mundoAtual, assentamentos, caminhos, 900, nomesMapa.isSelected()));
     }
 
     static String causa(Exception ex) {
@@ -1253,6 +1319,7 @@ costas.setOpaque(false);
         centroCidadeX = numeroManifesto(texto, "centro_mundo_x");
         centroCidadeZ = numeroManifesto(texto, "centro_mundo_z");
         assentamentos = assentamentosManifesto(texto);
+        caminhos = caminhosManifesto(texto);
         Double quantidade = numeroManifesto(texto, "quantidade_assentamentos");
         Double objetos = numeroManifesto(texto, "objetos");
         Double casas = numeroManifesto(texto, "casas");
@@ -1272,6 +1339,8 @@ costas.setOpaque(false);
                 + (quantidade == null ? assentamentos.size() : quantidade.intValue())
                 + ", coordenadas " + textoManifesto(texto, "coordenadas")
                 + ", estilo " + textoManifesto(texto, "estilo")
+                + ", caminhos " + numeroManifesto(texto, "ligacoes")
+                + ", pontes " + numeroManifesto(texto, "pontes_estruturais")
                 + (centroCidadeX == null ? ""
                    : ", centro " + Math.round(centroCidadeX) + ","
                      + Math.round(centroCidadeZ));
@@ -1569,13 +1638,17 @@ costas.setOpaque(false);
         if (args.length == 4 && args[0].equals("--mapa-png")) {
             Mundo m = lerMundoAmostrado(Paths.get(args[1]));
             List<AssentamentoMapa> lista = List.of();
+            List<CaminhoMapa> caminhosMapa = List.of();
             if (!args[2].equals("-")) {
                 String texto = Files.readString(Paths.get(args[2]));
                 lista = assentamentosManifesto(texto);
+                caminhosMapa = caminhosManifesto(texto);
             }
-            ImageIO.write(desenharMapa(m, lista, 1000), "png", new File(args[3]));
+            ImageIO.write(desenharMapa(m, lista, caminhosMapa, 1000, true),
+                    "png", new File(args[3]));
             System.out.println("mapa " + args[3] + " grade=" + m.grade
-                    + " amostra=" + m.sn + " assentamentos=" + lista.size());
+                    + " amostra=" + m.sn + " assentamentos=" + lista.size()
+                    + " caminhos=" + caminhosMapa.size());
             return;
         }
         if (args.length == 4 && args[0].equals("--iso-png")) {

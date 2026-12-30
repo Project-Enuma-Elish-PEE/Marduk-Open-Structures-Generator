@@ -51,7 +51,7 @@ echo "garantias ok: transposicao 0, conectados $(campo conectados saida/manifest
 
 for f in saida/cidade.obj saida/cidade.mtl saida/cidade.bin \
          saida/cidade-lod1.obj saida/cidade-lod1.mtl saida/cidade-lod1.bin \
-         saida/manifesto.json saida/validacao.csv; do
+         saida/manifesto.json saida/validacao.csv saida/limpeza-arvores.csv; do
     [ -s "$f" ] || falha "saida faltando ou vazia: $f"
 done
 magia=$(head -c 8 saida/cidade.bin)
@@ -113,6 +113,12 @@ grep '^o assentamento_' "$MUNDO1/cidade-lod1.obj" > /tmp/marduk-grupos-lod1.txt
     || falha "grupos OBJ do LOD0 nao batem com a quantidade de assentamentos"
 cmp -s /tmp/marduk-grupos-lod0.txt /tmp/marduk-grupos-lod1.txt \
     || falha "grupos OBJ diferem entre LOD0 e LOD1"
+grep '^o caminho_' "$MUNDO1/cidade.obj" > /tmp/marduk-caminhos-lod0.txt
+grep '^o caminho_' "$MUNDO1/cidade-lod1.obj" > /tmp/marduk-caminhos-lod1.txt
+cmp -s /tmp/marduk-caminhos-lod0.txt /tmp/marduk-caminhos-lod1.txt \
+    || falha "grupos de caminho diferem entre LOD0 e LOD1"
+[ "$(wc -l < /tmp/marduk-caminhos-lod0.txt)" -ge $((QUANTIDADE - 1)) ] \
+    || falha "rede de caminhos nao liga todos os assentamentos"
 head -n 1 /tmp/marduk-grupos-lod0.txt | grep -q '^o assentamento_0_capital$' \
     || falha "primeiro grupo OBJ nao e a capital"
 CENTRO_X=$(campo centro_mundo_x "$MANIFESTO_MUNDO")
@@ -150,8 +156,37 @@ DIST_AGUA=$(grep -o '"distancia_agua_m":[0-9.]*' "$MANIFESTO_MUNDO" | head -n 1 
 awk -v d="$DIST_AGUA" 'BEGIN { exit !(d <= 900) }' \
     || falha "capital longe da agua: $DIST_AGUA m"
 grep -q '"raio_m":400.000' "$MANIFESTO_MUNDO" || falha "capital sem raio proporcional de 400 m"
-grep -q '"corrego_ligado":true' "$MANIFESTO_MUNDO" \
-    || falha "nenhum corrego ligado a fonte do Enki"
+if ! grep -q '"corrego_ligado":true' "$MANIFESTO_MUNDO"; then
+    grep -q '"rio_natural":true' "$MANIFESTO_MUNDO" \
+        || falha "sem corrego ligado e sem rio natural suprimindo o corrego"
+fi
+grep -q '"todos_ligados":true' "$MANIFESTO_MUNDO" \
+    || falha "rede de caminhos nao ligou todos os assentamentos"
+grep -q '"depth":0' "$MANIFESTO_MUNDO" || falha "capital sem depth 0 na rede"
+if grep -q '"depth":-1' "$MANIFESTO_MUNDO"; then
+    falha "assentamento ficou em depth -1 fora da rede"
+fi
+LIGACOES=$(campo ligacoes "$MANIFESTO_MUNDO")
+[ "$LIGACOES" -ge $((QUANTIDADE - 1)) ] \
+    || falha "ligacoes $LIGACOES abaixo de assentamentos menos um"
+PONTES=$(campo pontes_estruturais "$MANIFESTO_MUNDO")
+[ "$PONTES" -ge 1 ] || falha "nenhuma ponte estrutural sobre agua na fixture"
+for campo_ponte in vao_m largura_m altura_viga_m pilastras \
+        espacamento_pilastra_m largura_pilastra_m guarda_corpo_m; do
+    grep -q "\"$campo_ponte\":" "$MANIFESTO_MUNDO" \
+        || falha "ponte sem dimensionamento $campo_ponte no manifesto"
+done
+grep -q '"grade_agua_muralha":true' "$MANIFESTO_MUNDO" \
+    || falha "capital sem grade de agua na base da muralha"
+grep -q '"margem_casa_borda_m":42.0' "$MANIFESTO_MUNDO" \
+    || falha "casa sem margem declarada da borda"
+[ -s "$MUNDO1/limpeza-arvores.csv" ] \
+    || falha "limpeza-arvores.csv faltando no mundo"
+ZONAS=$(campo zonas_limpeza_arvores "$MANIFESTO_MUNDO")
+LINHAS_ZONAS=$(($(wc -l < "$MUNDO1/limpeza-arvores.csv") - 1))
+[ "$ZONAS" -eq "$LINHAS_ZONAS" ] \
+    || falha "zonas de limpeza $ZONAS contra $LINHAS_ZONAS linhas do CSV"
+echo "rede ok: $LIGACOES ligacoes em raiz, $PONTES ponte estrutural, $ZONAS zonas de limpeza de arvore"
 if grep -q '^usemtl grama$' "$MUNDO1/cidade.obj"; then
     falha "disco de grama sobre o terreno do Enki voltou"
 fi
@@ -176,6 +211,12 @@ REJEITADOS_RIO=$(campo lotes_rejeitados_terreno /tmp/marduk-saida-rio/manifesto.
 [ "$REJEITADOS_RIO" -gt 0 ] \
     || falha "centro no rio devia rejeitar lote pelo terreno"
 echo "centro manual ok: capital em 2500,2048 com $REJEITADOS_RIO lotes rejeitados pelo terreno"
+# Capital longe do rio natural: corrego artificial volta e liga na fonte.
+./target/release/marduk --bin "$FIXTURE" --centro 1200,3200 \
+    --saida /tmp/marduk-saida-corrego >/dev/null 2>&1
+grep -q '"corrego_ligado":true' /tmp/marduk-saida-corrego/manifesto.json \
+    || falha "capital longe do rio devia ter corrego ligado a fonte"
+echo "corrego ok: longe do rio natural o corrego artificial liga na fonte"
 
 # Bin invalido: erro limpo, codigo nonzero, sem panic.
 printf 'lixo' > /tmp/marduk-lixo.bin
