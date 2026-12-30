@@ -99,30 +99,37 @@ proporcional unico de 1,25: pegada, quadra, rua, praca, casa,
 mercado, templo, muralha e zigurate crescem juntos, sem estrutura
 gigante solta nem cidade so para o lado.
 
-- 478 objetos, 361 casas e 361 hashes de casa unicos: nenhuma casa
+- 455 objetos, 340 casas e 340 hashes de casa unicos: nenhuma casa
   repetida, a entropia e por objeto.
-- 112101 pares de colisao conferidos, maior transposicao 0 m2. Par
-  com muro ou ponte nao entra nessa conta, porque os dois nascem
-  encostados na estrutura de proposito.
-- Conectividade por BFS no grafo de ruas, passeio do cais, pontes e
-  portas: 478 de 478 conectados. Canal so atravessa onde tem ponte.
-- 3729 vaos e 3729 vaos unicos, 452 telhados e 452 telhados unicos,
-  166 tendas e 166 tendas unicas. Unicidade e registro quantizado,
+- 103264 pares de colisao conferidos, maior transposicao 0 m2,
+  contando construcao contra muro e contra ponte; so junta de
+  infraestrutura com infraestrutura, ponte encostando na grade da
+  muralha, fica fora da conta.
+- Conectividade por BFS no grafo de ruas, passeio do cais, pontes
+  pelas duas margens, caminho de ronda e portas com rua perto:
+  455 de 455 conectados. Canal e muralha so atravessam onde tem
+  ponte ou portao.
+- Faixa de protecao de 15 m das margens livre: 0 construcoes na
+  faixa, menor distancia medida da pegada a margem de 17,84 m,
+  menor margem de casa ate a borda de 35,07 m e 26 lotes
+  rejeitados pela faixa.
+- 3533 vaos e 3533 vaos unicos, 428 telhados e 428 telhados unicos,
+  160 tendas e 160 tendas unicas. Unicidade e registro quantizado,
   conferido no manifesto, nao esperanca de sorteio continuo.
-- 624327 vertices depois da solda de vertice exatamente igual,
-  537362 triangulos no LOD0 e 192662 no LOD1. Orcamento da fase no
+- 592981 vertices depois da solda de vertice exatamente igual,
+  511780 triangulos no LOD0 e 184284 no LOD1. Orcamento da fase no
   `validar.sh`: ate 560000 no LOD0 e 210000 no LOD1 nesta capital.
 - Geracao completa com LOD0, LOD1 e prova de determinismo: cerca de
   0,55 s no manifesto desta VM. Hash de malha igual nas duas geracoes.
 - Auditoria da malha no manifesto: 0 degeneradas, 0 faces duplicadas.
-- Instancias logicas contadas, iguais nos dois LODs: 5212 ameias,
-  3729 vaos em arco, 626 colunas, 543 colunas com capitel, 83
-  abobadas, 4 cupulas, 3 pontes em arco, 530 paredes espessas, 704
-  portas procedurais, 947 folhas de porta, 3025 janelas procedurais,
-  947 pisos interiores, 781 divisorias, 496 escadas interiores, 452
-  telhados proprios, 166 tendas detalhadas, 2850 meios-fios, 6 torres
-  adaptativas, 6 torres conectivas, 6 passarelas e 70 trechos de
-  caminho de ronda.
+- Instancias logicas contadas, iguais nos dois LODs: 5060 ameias,
+  3533 vaos em arco, 598 colunas, 524 colunas com capitel, 80
+  abobadas, 4 cupulas, 3 pontes em arco, 499 paredes espessas, 671
+  portas procedurais, 901 folhas de porta, 2862 janelas procedurais,
+  897 pisos interiores, 739 divisorias, 470 escadas interiores, 428
+  telhados proprios, 160 tendas detalhadas, 2534 meios-fios, 6 torres
+  adaptativas, 6 torres conectivas, 6 passarelas, 72 trechos de
+  caminho de ronda, 2 grades de agua na muralha e 42 barras de grade.
 - Custo raster medio do Fortran: 1,473911.
 
 Pegada por tipo, raio em metros: capital 400, cidade 330, vila 230,
@@ -138,20 +145,28 @@ Assentamentos no mundo fixture de `validar.sh`, grade 513, lado
 
 - 6 assentamentos espalhados pelo mundo: 1 capital, 1 cidade, 1 vila,
   2 aldeias e 1 povoado. Capital em 2480,3192, cota base 24,3 m,
-  363 objetos e 272 casas so nela.
-- Somados: 1069 objetos, 790 casas unicas, 8180 vaos unicos, 1013
-  telhados unicos, 412 tendas unicas, transposicao 0, conectados 1069
-  de 1069, 1353386 vertices soldados, 1125440 triangulos no LOD0 e
-  381454 no LOD1, cerca de 1,0 s no manifesto desta VM, com 5
-  ligacoes em raiz, 1 ponte estrutural e 1652 zonas de limpeza de
-  arvores. Todo assentamento gera LOD0 e LOD1 de verdade, tambem
+  400 objetos e 301 casas so nela, com rio natural dentro da
+  muralha e nenhum canal ou corrego artificial.
+- Somados: 1131 objetos, 836 casas unicas, 8582 vaos unicos, 1057
+  telhados unicos, 416 tendas unicas, transposicao 0, conectados 1131
+  de 1131, 1421074 vertices soldados, 1193988 triangulos no LOD0 e
+  398416 no LOD1, cerca de 1,1 s no manifesto desta VM, com 5
+  ligacoes em raiz, 1 ponte estrutural, 1539 zonas de limpeza de
+  arvores, 187 lotes rejeitados pelo terreno e 39 pela faixa de
+  margem. Capital e cidade tem rio natural dentro da muralha sem
+  canal artificial: 5 grades inferiores de escoamento, 743 barras
+  de grade e 18 pontes de rua sobre o rio. Menor distancia de
+  construcao a margem de 18,28 m e menor margem de casa ate a
+  borda de 26,59 m. Todo assentamento gera LOD0 e LOD1 de verdade, tambem
   vila, aldeia e povoado, para interior nao sumir no lugar pequeno.
 - OBJ em coordenadas do mundo, um grupo `o assentamento_<i>_<tipo>`
   por assentamento e um grupo `o caminho_<i>` por ligacao, nos dois
   LODs, capital primeiro.
-- Centro manual da capital em cima do rio da fixture, 2500,2048: 221
-  lotes rejeitados pelo terreno, contados no manifesto, os outros
-  assentamentos seguem espalhados e as garantias ficam de pe.
+- Centro manual da capital em cima do rio da fixture, 2500,2048: 242
+  lotes rejeitados pelo terreno, contados no manifesto, rio natural
+  sem canal nem corrego artificial, grade natural na muralha, ponte
+  de rua sobre o rio, os outros assentamentos seguem espalhados e as
+  garantias ficam de pe.
 - Mundo de grade 8100 entra amostrado por seek de linha, sem carregar
   o arquivo de cerca de 1,5 GB inteiro.
 
@@ -249,13 +264,17 @@ versionamento:
   `mundo_grade`, `mundo_m` e `mar_m`. Sem mundo, `coordenadas` e
   `local` e a lista tem a cidade local so.
 - `validacao.csv`: peso, custo e observados por arquetipo.
-- `limpeza-arvores.csv`: circulos e segmentos onde rua, estrutura,
-  praca, canal, muralha e caminho mandam apagar arvore do scatter.
+- `limpeza-arvores.csv`: circulos e segmentos onde rua, estrutura
+  ate o canto da pegada, praca e adro inteiros, canal com avenida de
+  margem, corrego com areia, muralha e caminho desenhado mandam
+  apagar arvore do scatter.
 - No manifesto tambem vao `escala_humana`, `plataformas` com centro,
   cota, raios de transicao, escala e rotacao da forma, `rede_caminhos`,
   `caminhos` com depth, pai e pontes dimensionadas, e por
-  assentamento distancia da agua, corrego, grade de agua, margem da
-  borda, depth e pai.
+  assentamento distancia da agua, corrego, `rio_natural`,
+  `canal_ativo`, grade de agua, `travessias_agua_muralha`,
+  `pontes_rua`, faixa de protecao e distancias medidas da margem e
+  da borda, depth e pai, mais o resumo `auditoria_disposicao`.
 
 Formato, coordenadas, materiais e LOD estao contratados em
 `docs/INTEGRACAO-EET.md`. O desenho interno, arquetipos, peso inteiro,
@@ -270,10 +289,18 @@ RNG por objeto e conectividade, esta em `docs/DESENHO.md`.
 - Cada assentamento assenta numa plataforma na cota base dele, com
   transicao suave para o terreno real na borda da pegada, declarada no
   manifesto com escala e rotacao da forma. Nao e terraco acompanhando
-  cada curva do terreno. O corrego liga o canal interno a agua e a
-  rede em raiz liga os assentamentos com caminho e ponte procedural,
-  mas caminho e fita sobre o terreno amostrado, sem corte e aterro de
-  estrada de verdade.
+  cada curva do terreno, e ainda nao recorta o leito do rio natural
+  dentro dela: as travessias de agua vao declaradas no manifesto
+  para o EET aplicar escoamento e recorte, e grade, faixa de margem
+  e ponte estao provadas na malha e no manifesto do Marduk, nao no
+  quadro do EET. O corrego liga o canal interno a agua quando nao ha
+  rio natural dentro e a rede em raiz liga os assentamentos com
+  caminho e ponte procedural, mas caminho e fita sobre o terreno
+  amostrado, sem corte e aterro de estrada de verdade.
+- A faixa de margem e medida sobre amostras do campo de agua do
+  Enki com folga de amostragem; canal e corrego sao medidos pela
+  curva. Fio de agua mais estreito que a amostra do campo ainda e
+  limite teorico da auditoria.
 - Grade de avenidas regular, sem tensor field, Voronoi ou subdivisao
   formal de quarteirao. Rua tem fita na malha e grafo seguindo ponte e
   cais.
@@ -315,14 +342,25 @@ verde claro piscando de longe.
 ## Disposicao, rede em raiz e pontes
 
 Casa nao nasce colada na borda: o centro do lote fica a pelo menos
-40 m da muralha, ou do raio de recorte em assentamento sem muralha.
-A faixa da borda vira quintal, horta e caminho de ronda. Onde o canal
-atravessa a muralha, a base ganha grade de agua com soleira submersa,
-17 barras verticais, tres travessas e marcos laterais.
+40 m da muralha, ou do raio de recorte em assentamento sem muralha,
+e a menor margem medida de casa ate a borda vai no manifesto. A
+faixa da borda vira quintal, horta e caminho de ronda. Nenhuma
+construcao comum nasce dentro da faixa de protecao de 15 m de
+margem, medida da borda da pegada ate a agua natural, o canal ou o
+corrego; casa, mercado, ruina, palacio, templo, torre, praca e adro
+respeitam a faixa, e ponte, muralha com grade, cais, comporta e
+porto sao infraestrutura da agua. Onde a agua atravessa a muralha,
+canal ou rio natural em qualquer lado, a muralha abre na largura
+medida da travessia e a base ganha grade inferior de escoamento com
+soleira submersa, barras verticais a cada cerca de 1 m, tres
+travessas baixas e marcos laterais.
 
-Se o rio natural do Enki ja passa dentro do assentamento, o corrego
-artificial some para aquele assentamento e a travessia vira ponte.
-Longe do rio, o corrego continua ligando o canal a fonte.
+Se o rio natural do Enki ja passa dentro da muralha, canal, porto,
+cais, comporta e corrego artificial somem para aquele assentamento,
+a grade abre onde o rio atravessa e rua cruzando o rio vira ponte
+estrutural; rua correndo dentro do rio nao e desenhada sobre a
+agua. Agua so perto, fora da muralha, nao suprime nada. Longe do
+rio, o corrego continua ligando o canal a fonte.
 
 Todos os assentamentos ligam por caminhos em estrutura de raiz. A
 capital comeca em depth 0, todo o resto em depth -1, e so quem esta
@@ -342,9 +380,11 @@ guarda-corpo de 1,1 m com montantes. O manifesto guarda vao,
 largura, altura de viga, pilastras, espacamento, largura de
 pilastra e guarda-corpo de cada ponte.
 
-Rua, estrutura, praca, canal, muralha e caminho geram zonas em
-`limpeza-arvores.csv`, circulos e segmentos com largura em
-coordenadas do mundo. Quem mostra a cidade apaga arvore do scatter
+Rua, estrutura ate o canto da pegada, praca e adro inteiros, canal
+cobrindo avenida de margem, corrego cobrindo a areia, muralha e
+trecho de caminho desenhado geram zonas em `limpeza-arvores.csv`,
+circulos e segmentos com largura em coordenadas do mundo, no mesmo
+formato de sempre. Quem mostra a cidade apaga arvore do scatter
 dentro dessas zonas, sem tocar pedra, arbusto ou graminea.
 
 Plataforma de assentamento e modificador do amostrador canonico e vai no manifesto, ideia reimplementada do Space3d (Apache-2.0), sem codigo dele.

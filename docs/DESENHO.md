@@ -127,9 +127,14 @@ unica igual ao total de casas em todas elas.
 O canal segue curva de nivel com rua de margem, porto, cais e
 comporta nas pontas, declive suave para fora e lote fora da varzea. So
 atravessa onde tem ponte. Rua sem ponte termina no cais. O grafo segue
-a rua de verdade, nao uma grade idealizada por cima dela. Onde o canal
-atravessa a muralha, a passagem ganha grade de agua com barras,
-travessas e soleira submersa, so quando o perfil tem muralha e canal.
+a rua de verdade, nao uma grade idealizada por cima dela. Avenida
+interna nao nasce sobre a muralha nem fora dela; so a estrada do
+eixo sai pelo portao. Onde a agua atravessa a muralha, canal ou rio
+natural em qualquer lado, a passagem abre na largura medida e ganha
+grade inferior de escoamento com barras, travessas baixas e soleira
+submersa. Rua cruzando rio natural com margem seca dos dois lados
+vira ponte estrutural; rua correndo dentro do rio nao e desenhada
+sobre a agua.
 
 ## Fortran no raster
 
@@ -185,7 +190,10 @@ circular menor, pracinha no centro, sem monumental, casa tamanho real
 e densidade propria. Forma segue o terreno: costa, rio e vale alongam
 ao longo da curva de nivel, perpendicular ao gradiente da altura;
 montanha e compacta e mais alta; planicie e redonda com rotacao da
-semente. A forma vale para a capital tambem, e a prova de
+semente em assentamento menor, e capital e cidade muradas em
+planicie ou montanha ficam alinhadas, para o canto da muralha
+quadrada nao girar para dentro do rio que o sitio evitou. A forma
+vale para a capital tambem, e a prova de
 determinismo interna regenera a capital com a forma dela, nao com
 identidade. A plataforma no manifesto declara escala e rotacao da
 forma para o amostrador aplicar a mesma elipse girada. Entropia e
@@ -202,7 +210,16 @@ terreno real na borda da pegada, quad sob a agua do Enki vira agua. A
 fundacao continua vindo do raster do Fortran sobre a grade local ja
 assentada. Lote sobre agua, rio acima de 0,30, mascara fora, altura no
 mar ou declive acima de 0,55 nao nasce e e contado em
-`lotes_rejeitados_terreno`, somado de todos os assentamentos.
+`lotes_rejeitados_terreno`, somado de todos os assentamentos, lido na
+coordenada do mundo depois da forma, para casa girada ou alongada
+nao nascer no rio com lote aprovado em outro lugar. Construcao comum
+tambem nao nasce dentro da faixa de protecao de 15 m de margem,
+medida da borda da pegada ja sorteada ate agua natural, canal ou
+corrego, e lote barrado pela faixa e contado em
+`lotes_rejeitados_margem`; monumento que furaria a faixa nao nasce,
+em vez de nascer dentro do rio. Espacamento entre assentamentos e
+margem contra a borda do mundo usam o raio efetivo depois da forma,
+com alongamento de costa, rio e vale contando.
 
 Qualidade manda no desenho: todo assentamento gera LOD0 e LOD1 de
 verdade, tambem vila, aldeia e povoado, porque parede espessa, vao
@@ -210,11 +227,14 @@ real e interior nao podem sumir no assentamento pequeno. A prova de
 determinismo interna regenera so a capital e compara o hash; o
 `validar.sh` ainda compara o hash da malha inteira entre execucoes.
 Na fixture de 4096 m, semente 7 e estilo costeiro, sao 6
-assentamentos, 1069 objetos, 790 casas unicas, 8180 vaos unicos, 1013
-telhados unicos, 412 tendas unicas, transposicao 0, conectados 1069
-de 1069, 1353386 vertices soldados, 1125440 triangulos no LOD0 e
-381454 no LOD1, cerca de 1,0 s no manifesto desta VM. Orcamento da
-fase no `validar.sh`: ate 1200000 no LOD0 e 410000 no LOD1 na fixture.
+assentamentos, 1131 objetos, 836 casas unicas, 8582 vaos unicos, 1057
+telhados unicos, 416 tendas unicas, transposicao 0 contando
+construcao contra muro e ponte, conectados 1131 de 1131, 1421074
+vertices soldados, 1193988 triangulos no LOD0 e 398416 no LOD1,
+cerca de 1,1 s no manifesto desta VM, com faixa de margem livre,
+menor distancia a margem de 18,28 m e capital e cidade com rio
+natural dentro da muralha sem canal artificial. Orcamento da fase
+no `validar.sh`: ate 1200000 no LOD0 e 410000 no LOD1 na fixture.
 
 ## Estilo e nucleos
 
@@ -258,7 +278,7 @@ com casca externa e arremate de topo, quadro e folha simplificados,
 rampa no lugar do degrau, menos segmentos nas curvas, cupula com
 menos aneis e ameia trocada por parapeito continuo para nao sumir em
 pop. Contagem logica de instancia e igual nos dois. Na cidade local
-da semente 7: 537362 triangulos no LOD0, 192662 no LOD1 e 624327
+da semente 7: 511780 triangulos no LOD0, 184284 no LOD1 e 592981
 vertices depois da solda de vertice exatamente igual. Com mundo, todo
 assentamento tem os dois LODs de verdade. LOD nao e outro
 assentamento, e a mesma forma com menos detalhe, gerada pela mesma
@@ -275,14 +295,25 @@ barato e compartilha raiz. Quem ja esta sobre o tronco liga direto.
 Ponte de caminho sobre agua e procedural e dimensionada pelo vao:
 nenhum vao parcial passa de 18 m, pilastra, viga, largura e
 guarda-corpo de 1,1 m saem de formula declarada no manifesto, nao de
-norma de engenharia.
+norma de engenharia. A fita e recortada dentro da pegada real do
+assentamento, quadrado da muralha com escala e rotacao da forma, e
+ponte de caminho, simples ou estrada, nasce tambem dentro da pegada,
+com encontro na margem, sem avancar sobre a faixa de protecao.
 
 Capital e cidade ligam o canal interno a agua por corrego achado com
 Dijkstra na grade amostrada, sem atravessar a propria pegada; rio
-natural dentro do assentamento dispensa o corrego. Casa nao nasce
-colada na borda: centro do lote a pelo menos 40 m da muralha ou do
-raio de recorte, margem declarada por assentamento no manifesto.
+natural dentro da muralha suprime canal, porto, cais, comporta e
+corrego artificial, e agua so perto, fora da muralha, nao suprime
+nada. Casa nao nasce colada na borda: centro do lote a pelo menos
+40 m da muralha ou do raio de recorte, margem medida declarada por
+assentamento no manifesto. Colisao conta construcao contra muro e
+contra ponte, e conectividade respeita muralha, portao, canal, agua
+natural, ponte pelas duas margens e caminho de ronda quebrado nas
+travessias; porta sem rua perto nao conta como conectada.
 
-Rua, estrutura, praca, canal, muralha e caminho geram zonas em
-`limpeza-arvores.csv`, circulos e segmentos com largura em coordenadas
-do mundo, para quem mostra apagar arvore do scatter dentro delas.
+Rua, estrutura ate o canto da pegada, praca e adro inteiros, canal
+cobrindo avenida de margem, corrego cobrindo a areia, muralha e
+trecho de caminho desenhado geram zonas em `limpeza-arvores.csv`,
+circulos e segmentos com largura em coordenadas do mundo, no mesmo
+formato de sempre, para quem mostra apagar arvore do scatter dentro
+delas.

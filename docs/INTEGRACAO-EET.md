@@ -186,12 +186,28 @@ Um objeto JSON por geracao, formato `marduk-estruturas-v1`:
   vila, aldeia ou povoado), `terreno` (planicie, costa, rio, vale ou
   montanha), `centro_mundo_x`, `centro_mundo_z`, `cota_base_m`,
   `raio_m`, `objetos`, `casas`, `distancia_agua_m`, `corrego_m`,
-  `corrego_ligado`, `rio_natural`, `grade_agua_muralha`,
-  `margem_casa_borda_m`, `depth` e `pai` da rede em raiz. Objetos e casas somados da lista
+  `corrego_ligado`, `rio_natural`, `canal_ativo`,
+  `grade_agua_muralha`, `grades_agua_muralha`,
+  `travessias_agua_muralha` com lado, centro, largura e origem
+  natural ou do canal de cada travessia, `pontes_rua`,
+  `lotes_rejeitados_margem`, `faixa_protecao_margem_m`,
+  `construcoes_na_faixa_margem`, `menor_distancia_margem_m`,
+  `menor_margem_casa_borda_m`, `margem_casa_borda_m`, `depth` e
+  `pai` da rede em raiz. `canal_ativo` falso com `rio_natural`
+  verdadeiro quer dizer rio dentro da muralha sem canal nem corrego
+  artificial, com grade inferior onde o rio atravessa; as
+  travessias declaradas sao o que o EET precisa para aplicar
+  escoamento e recorte de leito na plataforma. Construcao comum
+  fica fora da faixa de 15 m da margem; ponte, muralha com grade,
+  cais, comporta e porto sao infraestrutura da agua. O resumo
+  global da disposicao fica em `auditoria_disposicao` e
+  `lotes_rejeitados_margem` tambem vai no topo. Objetos e casas somados da lista
   batem com os totais do topo. Sem mundo a lista tem a cidade local
   so, no centro 0,0. Forma segue o terreno: costa, rio e vale alongam
   ao longo da curva de nivel, montanha e compacta e mais alta,
-  planicie e redonda com rotacao da semente. Aldeia e povoado nao tem
+  planicie e redonda com rotacao da semente em assentamento menor, e
+  capital e cidade muradas em planicie ou montanha ficam alinhadas.
+  Aldeia e povoado nao tem
   muralha nem canal e a casa continua tamanho real.
 - `coordenadas`: `local` sem mundo, `mundo_enki` com `--bin`. E o campo
   que decide o deslocamento no EET, zero em `mundo_enki`.
@@ -215,8 +231,9 @@ Um objeto JSON por geracao, formato `marduk-estruturas-v1`:
   determinismo.
 
 O EET pode recusar geracao com `deterministico` falso, transposicao
-maior que zero ou conectados menor que o total. Sao as tres garantias
-que o Marduk assina, somadas de todos os assentamentos.
+maior que zero, conectados menor que o total ou
+`construcoes_na_faixa_margem` maior que zero. Sao as garantias que o
+Marduk assina, somadas de todos os assentamentos.
 
 ## LOD
 
@@ -239,6 +256,11 @@ de gravar, nos dois arquivos, sem mudar face, grupo nem normal.
   terreno amostrado, sem terraplenagem nem norma de engenharia. Foz
   cavada no terreno do Enki tambem nao existe, o corrego assenta sobre
   a plataforma e a transicao dela.
+- Recorte de leito na plataforma: a plataforma continua modificador
+  eliptico do amostrador, sem recorte do rio natural dentro dela.
+  Grade, faixa de margem e ponte estao na malha e no manifesto do
+  Marduk, com as travessias declaradas para o EET; aplicar
+  escoamento e recorte no amostrador depende da Haruna.
 - Bioma por lote alem de temperatura e umidade na nota do sitio: estilo
   e escolha de quem gera, nao derivado automatico do bioma ainda.
 - UV e textura: material por nome, sem UV.

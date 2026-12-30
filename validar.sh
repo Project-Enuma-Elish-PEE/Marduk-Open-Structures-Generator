@@ -87,6 +87,25 @@ conferir_qualidade() {
     echo "qualidade $rotulo ok: vaos $(campo vaos "$manifesto") unicos, telhados $(campo telhados "$manifesto") unicos, tendas $(campo tendas "$manifesto") unicas, triangulos $(campo triangulos "$manifesto") e LOD1 $(campo triangulos_lod1 "$manifesto")"
 }
 
+# Disposicao: nenhuma construcao dentro da faixa de protecao da
+# margem, menor distancia medida da pegada a margem de pelo menos
+# 15 m e casa longe da borda com margem medida, nao so declarada.
+conferir_disposicao() {
+    manifesto=$1; rotulo=$2
+    if grep -Eq '"construcoes_na_faixa_margem":[1-9]' "$manifesto"; then
+        falha "$rotulo com construcao dentro da faixa de protecao da margem"
+    fi
+    grep -q '"faixa_protecao_margem_m":15.0' "$manifesto" \
+        || falha "$rotulo sem faixa de protecao de 15 m declarada"
+    grep -Eo '"menor_distancia_margem_m":[0-9]+(\.[0-9]+)?' "$manifesto" \
+        | cut -d: -f2 | awk '$1 < 15 { ruim=1 } END { exit ruim }' \
+        || falha "$rotulo com construcao a menos de 15 m da margem"
+    grep -Eo '"menor_margem_casa_borda_m":[0-9]+(\.[0-9]+)?' "$manifesto" \
+        | cut -d: -f2 | awk '$1 < 20 { ruim=1 } END { exit ruim }' \
+        || falha "$rotulo com casa colada na borda"
+    echo "disposicao $rotulo ok: faixa de 15 m livre, casa longe da borda"
+}
+
 [ "$(campo deterministico saida/manifesto.json)" = "true" ] || falha "manifesto diz nao deterministico"
 [ "$(campo maior_transposicao_m2 saida/manifesto.json)" = "0" ] || falha "transposicao maior que zero"
 [ "$(campo conectados saida/manifesto.json)" = "$(campo total_conectividade saida/manifesto.json)" ] \
@@ -97,6 +116,10 @@ conferir_qualidade() {
 [ "$(campo faces_duplicadas saida/manifesto.json)" = "0" ] || falha "face duplicada na malha"
 echo "garantias ok: transposicao 0, conectados $(campo conectados saida/manifesto.json) de $(campo total_conectividade saida/manifesto.json), casas unicas $(campo casas_unicas saida/manifesto.json)"
 conferir_qualidade saida/manifesto.json local 560000 210000
+conferir_disposicao saida/manifesto.json local
+grep -q '"canal_ativo":true' saida/manifesto.json     || falha "capital local sem canal ativo"
+[ "$(campo grades_agua_muralha saida/manifesto.json)" -eq 2 ]     || falha "capital local sem as duas grades do canal na muralha"
+grep -q ',40.000,' saida/limpeza-arvores.csv     || falha "limpeza do canal sem largura cobrindo avenida de margem"
 
 for f in saida/cidade.obj saida/cidade.mtl saida/cidade.bin \
          saida/cidade-lod1.obj saida/cidade-lod1.mtl saida/cidade-lod1.bin \
@@ -140,6 +163,14 @@ done
 [ "$(campo casas "$MANIFESTO_MUNDO")" = "$(campo casas_unicas "$MANIFESTO_MUNDO")" ] \
     || falha "casa repetida nos assentamentos do mundo"
 conferir_qualidade "$MANIFESTO_MUNDO" mundo 1200000 410000
+conferir_disposicao "$MANIFESTO_MUNDO" mundo
+# Capital da fixture tem rio natural dentro da muralha: canal e
+# corrego artificiais somem, grade inferior abre onde o rio
+# atravessa e rua cruza o rio com ponte.
+grep -q '"rio_natural":true,"canal_ativo":false' "$MANIFESTO_MUNDO"     || falha "rio natural dentro da muralha nao suprimiu o canal"
+grep -q '"natural":true' "$MANIFESTO_MUNDO"     || falha "sem travessia natural de agua na muralha"
+[ "$(campo grades_agua_muralha "$MANIFESTO_MUNDO")" -ge 2 ]     || falha "capital com rio sem grades inferiores na muralha"
+[ "$(campo pontes_rua "$MANIFESTO_MUNDO")" -ge 1 ]     || falha "capital com rio sem ponte de rua sobre o rio"
 # Segunda geracao so provava determinismo. Com interior e vao real,
 # dois mundos inteiros no tmpfs pequeno enchem antes do centro manual.
 rm -rf "$MUNDO2"
@@ -251,7 +282,7 @@ fi
 grep -q '"quadra_m":30.0' "$MANIFESTO_MUNDO" || falha "manifesto sem quadra proporcional de 30 m"
 grep -q '"rua_m":7.0' "$MANIFESTO_MUNDO" || falha "manifesto sem rua de 7 m"
 if grep -q '^usemtl areia$' saida/cidade.obj && grep -A1 'newmtl areia' saida/cidade.mtl | grep -q '0.941 0.824 0.549'; then falha "areia clara antiga estourou branco"; fi
-echo "escala e agua ok: capital a $DIST_AGUA m da agua, corrego ligado, sem disco de grama"
+echo "escala e agua ok: capital a $DIST_AGUA m da agua, rio natural sem corrego artificial, sem disco de grama"
 
 # Centro manual da capital em cima do rio da fixture: lote rejeitado
 # pelo terreno tem que aparecer contado, o centro tem que ser o pedido
@@ -268,6 +299,10 @@ grep -q '"tipo":"capital","terreno":"[^"]*","centro_mundo_x":2500' \
 REJEITADOS_RIO=$(campo lotes_rejeitados_terreno "$TMP_VALIDAR/saida-rio/manifesto.json")
 [ "$REJEITADOS_RIO" -gt 0 ] \
     || falha "centro no rio devia rejeitar lote pelo terreno"
+conferir_disposicao "$TMP_VALIDAR/saida-rio/manifesto.json" rio
+grep -q '"rio_natural":true,"canal_ativo":false' "$TMP_VALIDAR/saida-rio/manifesto.json"     || falha "centro no rio nao suprimiu canal artificial"
+[ "$(campo conectados "$TMP_VALIDAR/saida-rio/manifesto.json")" = "$(campo total_conectividade "$TMP_VALIDAR/saida-rio/manifesto.json")" ]     || falha "centro no rio com objeto desconectado"
+[ "$(campo pontes_rua "$TMP_VALIDAR/saida-rio/manifesto.json")" -ge 1 ]     || falha "centro no rio sem ponte de rua"
 echo "centro manual ok: capital em 2500,2048 com $REJEITADOS_RIO lotes rejeitados pelo terreno"
 rm -rf "$TMP_VALIDAR/saida-rio"
 # Capital longe do rio natural: corrego artificial volta e liga na fonte.
@@ -275,6 +310,8 @@ rm -rf "$TMP_VALIDAR/saida-rio"
     --saida "$TMP_VALIDAR/saida-corrego" >/dev/null 2>&1
 grep -q '"corrego_ligado":true' "$TMP_VALIDAR/saida-corrego/manifesto.json" \
     || falha "capital longe do rio devia ter corrego ligado a fonte"
+grep -q '"canal_ativo":true' "$TMP_VALIDAR/saida-corrego/manifesto.json"     || falha "capital longe do rio sem canal ativo"
+conferir_disposicao "$TMP_VALIDAR/saida-corrego/manifesto.json" corrego
 echo "corrego ok: longe do rio natural o corrego artificial liga na fonte"
 rm -rf "$TMP_VALIDAR/saida-corrego"
 
@@ -324,6 +361,7 @@ MANIFESTO_MINIMO="$TMP_VALIDAR/saida-minimo/manifesto.json"
 # Sem teto aqui: capital nunca e cortada e o estouro do perfil
 # minimo vai declarado. Unicidade e instancia valem igual.
 conferir_qualidade "$MANIFESTO_MINIMO" minimo 999999999 999999999
+conferir_disposicao "$MANIFESTO_MINIMO" minimo
 echo "perfil minimo ok: $(campo quantidade_assentamentos "$MANIFESTO_MINIMO") assentamentos, 1 nucleo, garantias de pe"
 rm -rf "$TMP_VALIDAR/saida-minimo"
 

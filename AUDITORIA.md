@@ -96,3 +96,12 @@ nao entraram no repositorio; as amostras versionadas sao as do depois.
 - Preview isometrico nao prova quadro 3D do EET. Prova visual seguinte e
   integrar pelo contrato em `docs/INTEGRACAO-EET.md` e olhar na maquina
   de Mateus, com autorizacao dele e da Haruna.
+
+## Nota de 2026-12-30, disposicao
+
+Auditoria de disposicao no mesmo dia corrigiu os pontos de
+colisao, rio natural, grade de escoamento, faixa de protecao da
+margem, casa longe da borda, limpeza de arvore e rede em raiz
+com ponte. Numeros medidos e limites ficam no README e em
+`docs/QUALIDADE.md`; o relato acima continua sendo o registro da
+auditoria anterior.

@@ -1190,6 +1190,21 @@ const LARGURA_RUA: f32 = 7.0;
 // centro na metade util da quadra, a fileira externa da capital fica
 // a 40,75 m da muralha e a parede a cerca de 35 m dela.
 const MARGEM_CASA_BORDA: f32 = 40.0;
+// Faixa de protecao da margem: nenhuma construcao (casa, mercado,
+// ruina, palacio, templo, torre, praca) com a pegada a menos disto
+// da agua natural, do canal ou do corrego. Ponte, muralha com grade,
+// cais, comporta e porto sao infraestrutura da agua e atravessam a
+// faixa de proposito. A conta e da borda da pegada ate a margem, nao
+// do centro do lote ate um ponto amostrado.
+const FAIXA_PROTECAO_MARGEM_M: f32 = 15.0;
+// Folga da amostragem do campo de agua: a rejeicao expande a pegada
+// pela faixa mais isto, para a margem entre dois pontos amostrados
+// nao furar a faixa declarada.
+const FOLGA_AMOSTRA_MARGEM_M: f32 = 2.0;
+// Rua que cruza agua vira ponte ate este vao molhado. Trecho molhado
+// mais longo e rua correndo dentro do rio ou do mar: a fita para na
+// margem e nao nasce ponte longitudinal disfarcada de rua.
+const LIMITE_PONTE_RUA_M: f32 = 160.0;
 const REGISTRO:[&str;8]=["casa","mercado","palacio","templo","torre","muro","ponte","ruina"];
 // Peso e inteiro por contrato. Linha malformada, peso fracionario ou
 // negativo, arquetipo desconhecido e duplicado sao erro limpo com
@@ -1388,14 +1403,234 @@ struct Contexto {
     // duas pontas do canal a rio, lago ou mar de verdade.
     corregos: Vec<Vec<(f32, f32)>>,
     distancia_agua_m: f32,
-    // Rio ou agua natural do Enki atravessando a pegada: ponte de
-    // caminho cruza a agua de verdade e corrego artificial nao nasce.
+    // Rio ou agua natural do Enki dentro da muralha (ou do recorte do
+    // assentamento sem muralha): canal e corrego artificiais nao
+    // nascem, a agua de verdade atravessa com grade na muralha e
+    // ponte onde a rua cruza. Agua so perto, fora da muralha, nao
+    // suprime o corrego que liga o canal a ela.
     rio_natural: bool,
+    // Forma do assentamento (escala x, escala z, rotacao, altura):
+    // a mesma que transforma a malha no fim. Sem ela a checagem de
+    // terreno lia o campo do Enki na coordenada local crua e casa de
+    // assentamento girado ou alongado podia nascer no rio depois da
+    // transformacao, com o lote aprovado no lugar errado.
+    forma: (f32, f32, f32, f32),
 }
 impl Contexto {
     fn base(&self) -> f32 {
         self.sitio.as_ref().map(|s| s.cota).unwrap_or(PLATAFORMA)
     }
+    // Canal interno so onde o perfil tem canal e nao ha rio natural
+    // dentro: rio de verdade dispensa canal e corrego artificiais.
+    fn canal_ativo(&self) -> bool {
+        self.perfil.canal && !self.rio_natural
+    }
+    fn escala_min(&self) -> f32 {
+        self.forma.0.abs().min(self.forma.1.abs()).max(0.05)
+    }
+    // Coordenada local do assentamento para coordenada do mundo,
+    // invertendo nada: e a mesma conta de transformar().
+    fn para_mundo(&self, x: f32, z: f32) -> (f32, f32) {
+        let (sx, sz, rot, _) = self.forma;
+        let (cos, sin) = (rot.cos(), rot.sin());
+        let (x, z) = (x * sx, z * sz);
+        match &self.sitio {
+            Some(s) => (s.centro_x + cos * x - sin * z,
+                        s.centro_z + sin * x + cos * z),
+            None => (cos * x - sin * z, sin * x + cos * z),
+        }
+    }
+    // Agua natural de verdade num ponto local: superficie de agua do
+    // Enki sobre o terreno, abaixo do mar ou nucleo do campo de rio.
+    // Campo de rio fraco e varzea e margem, nao e a agua em si.
+    fn agua_natural_local(&self, x: f32, z: f32) -> bool {
+        let Some(s) = &self.sitio else { return false; };
+        let (wx, wz) = self.para_mundo(x, z);
+        agua_natural_mundo(s, wx, wz)
+    }
+}
+
+fn agua_natural_mundo(s: &Sitio, wx: f32, wz: f32) -> bool {
+    s.mascara_real(wx, wz) == 0
+        || s.altura_real(wx, wz) < s.mundo.mar_m + 0.05
+        || s.agua_real(wx, wz) > s.altura_real(wx, wz) + 0.05
+        || s.rio_real(wx, wz) > 0.30
+}
+// Distancia de ponto a caixa alinhada (centro, largura, profundidade).
+fn distancia_ponto_caixa(px: f32, pz: f32, cx: f32, cz: f32,
+                         w: f32, d: f32) -> f32 {
+    let dx = ((px - cx).abs() - w / 2.0).max(0.0);
+    let dz = ((pz - cz).abs() - d / 2.0).max(0.0);
+    dx.hypot(dz)
+}
+// Distancia de segmento a caixa alinhada, amostrada a cada 2 m: o
+// corrego e polilinha e a margem dele nao pode depender do vertice.
+fn distancia_segmento_caixa(a: (f32, f32), b: (f32, f32),
+                            cx: f32, cz: f32, w: f32, d: f32) -> f32 {
+    let comp = (b.0 - a.0).hypot(b.1 - a.1);
+    let passos = (comp / 2.0).ceil().max(1.0) as usize;
+    let mut menor = f32::INFINITY;
+    for i in 0..=passos {
+        let t = i as f32 / passos as f32;
+        menor = menor.min(distancia_ponto_caixa(
+            a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t, cx, cz, w, d));
+    }
+    menor
+}
+// A pegada (centro, largura, profundidade locais) fura a faixa de
+// protecao da margem? Agua natural amostrada na caixa expandida pela
+// faixa, canal pela distancia a curva menos a meia largura da agua e
+// corrego pela distancia a polilinha menos a meia largura dele. A
+// expansao local divide pela menor escala da forma: assentamento
+// achatado num eixo nao pode encolher a faixa no mundo.
+fn fura_faixa_margem(ctx: &Contexto, semente: u64,
+                     cx: f32, cz: f32, w: f32, d: f32) -> bool {
+    let faixa_local = (FAIXA_PROTECAO_MARGEM_M + FOLGA_AMOSTRA_MARGEM_M)
+        / ctx.escala_min();
+    if ctx.sitio.is_some() {
+        let (hw, hd) = (w / 2.0 + faixa_local, d / 2.0 + faixa_local);
+        let passo = 2.5f32;
+        let nx = ((hw * 2.0 / passo).ceil() as i32).max(1);
+        let nz = ((hd * 2.0 / passo).ceil() as i32).max(1);
+        for j in 0..=nz {
+            for i in 0..=nx {
+                let x = cx - hw + i as f32 * (hw * 2.0 / nx as f32);
+                let z = cz - hd + j as f32 * (hd * 2.0 / nz as f32);
+                if ctx.agua_natural_local(x, z) {
+                    return true;
+                }
+            }
+        }
+    }
+    if ctx.canal_ativo() {
+        // Agua do canal tem meia largura de 8 m; a faixa conta da
+        // margem dela, nao do eixo da curva.
+        let limite = 8.0 + faixa_local;
+        let x0 = cx - w / 2.0 - limite;
+        let x1 = cx + w / 2.0 + limite;
+        let passos = ((x1 - x0) / 2.0).ceil().max(1.0) as usize;
+        for i in 0..=passos {
+            let x = x0 + (x1 - x0) * i as f32 / passos as f32;
+            let z = ctx.perfil.canal_curva(x, semente);
+            if distancia_ponto_caixa(x, z, cx, cz, w, d) < limite {
+                return true;
+            }
+        }
+    }
+    for caminho in &ctx.corregos {
+        // Agua do corrego tem meia largura de ate 2,6 m.
+        let limite = 2.6 + faixa_local;
+        for trecho in caminho.windows(2) {
+            if distancia_segmento_caixa(trecho[0], trecho[1],
+                                        cx, cz, w, d) < limite {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+// Travessia de agua pela muralha: onde a agua atravessa, a base da
+// muralha abre com grade inferior de escoamento em vez de parede
+// solida represando o rio. Lado 0 sul, 1 norte, 2 oeste, 3 leste;
+// centro e largura ao longo do lado, em coordenadas locais.
+#[derive(Clone, Copy)]
+struct TravessiaAgua {
+    lado: u8,
+    centro: f32,
+    largura: f32,
+    natural: bool,
+}
+impl TravessiaAgua {
+    fn nome_lado(&self) -> &'static str {
+        match self.lado { 0 => "sul", 1 => "norte", 2 => "oeste",
+                          _ => "leste" }
+    }
+}
+// Agrupa amostras molhadas ao longo de um lado da muralha em
+// travessias, fundindo falha seca curta entre dois trechos molhados.
+fn agrupar_travessias(lado: u8, amostras: &[(f32, bool)], passo: f32)
+    -> Vec<TravessiaAgua> {
+    let mut saida = Vec::new();
+    let mut inicio: Option<f32> = None;
+    let mut ultimo_molhado = 0.0f32;
+    for &(pos, molhado) in amostras {
+        if molhado {
+            if inicio.is_none() {
+                inicio = Some(pos);
+            }
+            ultimo_molhado = pos;
+        } else if let Some(ini) = inicio {
+            if pos - ultimo_molhado > 6.0 + passo {
+                saida.push(TravessiaAgua {
+                    lado, centro: (ini + ultimo_molhado) / 2.0,
+                    largura: ultimo_molhado - ini + passo,
+                    natural: true });
+                inicio = None;
+            }
+        }
+    }
+    if let Some(ini) = inicio {
+        saida.push(TravessiaAgua {
+            lado, centro: (ini + ultimo_molhado) / 2.0,
+            largura: ultimo_molhado - ini + passo, natural: true });
+    }
+    saida.into_iter().filter(|t| t.largura >= 4.0).collect()
+}
+// Todas as travessias da muralha: canal ativo atravessa leste e
+// oeste na curva dele, agua natural atravessa onde o campo do Enki
+// cruza a linha da muralha, em qualquer lado. Sobreposicao no mesmo
+// lado funde numa abertura so.
+fn travessias_muralha(ctx: &Contexto, semente: u64) -> Vec<TravessiaAgua> {
+    if !ctx.perfil.muralha {
+        return Vec::new();
+    }
+    let meia = ctx.perfil.meia;
+    let mut saida: Vec<TravessiaAgua> = Vec::new();
+    if ctx.canal_ativo() {
+        for (lado, x) in [(2u8, -meia), (3u8, meia)] {
+            saida.push(TravessiaAgua {
+                lado, centro: ctx.perfil.canal_curva(x, semente),
+                largura: 22.0, natural: false });
+        }
+    }
+    if ctx.sitio.is_some() {
+        let passo = 2.0f32;
+        for lado in 0..4u8 {
+            let mut amostras = Vec::new();
+            let mut pos = -meia;
+            while pos <= meia {
+                let (x, z) = match lado {
+                    0 => (pos, -meia), 1 => (pos, meia),
+                    2 => (-meia, pos), _ => (meia, pos),
+                };
+                amostras.push((pos, ctx.agua_natural_local(x, z)));
+                pos += passo;
+            }
+            saida.extend(agrupar_travessias(lado, &amostras, passo));
+        }
+    }
+    saida.sort_by(|a, b| a.lado.cmp(&b.lado)
+        .then_with(|| a.centro.partial_cmp(&b.centro)
+            .unwrap_or(Ordering::Equal)));
+    let mut fundidas: Vec<TravessiaAgua> = Vec::new();
+    for t in saida {
+        if let Some(ultima) = fundidas.last_mut() {
+            let (a0, a1) = (ultima.centro - ultima.largura / 2.0,
+                            ultima.centro + ultima.largura / 2.0);
+            let (b0, b1) = (t.centro - t.largura / 2.0,
+                            t.centro + t.largura / 2.0);
+            if ultima.lado == t.lado && b0 <= a1 + 2.0 {
+                let (ini, fim) = (a0.min(b0), a1.max(b1));
+                ultima.centro = (ini + fim) / 2.0;
+                ultima.largura = fim - ini;
+                ultima.natural = ultima.natural || t.natural;
+                continue;
+            }
+        }
+        fundidas.push(t);
+    }
+    fundidas
 }
 
 fn bilinear(campo: &[f32], nx: usize, nz: usize, fx: f32, fz: f32) -> f32 {
@@ -1969,7 +2204,7 @@ fn plano_assentamentos(info: &MundoInfo, amostra: &Amostra, semente: u64,
     let (capital, resto): (Plano, Vec<&Candidato>) = if let Some((x, z)) = manual {
         // Mesma margem da capital automatica: pegada inteira dentro
         // das coordenadas do mundo, centro manual nao fura a borda.
-        let margem = Perfil::por_tipo("capital").raio + 6.0;
+        let margem = raio_efetivo("capital", "rio") + 6.0;
         if x < margem || z < margem
             || x > info.mundo_m - margem || z > info.mundo_m - margem {
             return Err(format!(
@@ -1992,7 +2227,7 @@ fn plano_assentamentos(info: &MundoInfo, amostra: &Amostra, semente: u64,
                  depth: -1, pai: None },
          candidatos.iter().collect())
     } else {
-        let margem = (Perfil::por_tipo("capital").raio + 6.0).min(info.mundo_m / 2.0 - 4.0);
+        let margem = (raio_efetivo("capital", "rio") + 6.0).min(info.mundo_m / 2.0 - 4.0);
         let mut escolhido = None;
         for (limiar, dmax) in [(0.98, 450.0), (0.95, 650.0), (0.90, 900.0),
                                 (0.85, 1400.0), (0.75, f32::INFINITY)] {
@@ -2131,13 +2366,18 @@ fn plano_assentamentos(info: &MundoInfo, amostra: &Amostra, semente: u64,
     // capital manual fica onde foi forcada, mesmo perto da borda.
     let mut i = 1;
     while i < planos.len() {
-        let margem = planos[i].raio + 6.0;
+        // Raio de verdade depois da forma: costa, rio e vale alongam
+        // 1,32 num eixo e a pegada transformada passava do raio cru,
+        // transpondo vizinho e furando a borda do mundo com a conta
+        // antiga. Espacamento e margem usam o raio efetivo.
+        let margem = raio_efetivo(planos[i].tipo, planos[i].terreno) + 6.0;
         let dentro = planos[i].cx >= margem && planos[i].cz >= margem
             && planos[i].cx <= info.mundo_m - margem
             && planos[i].cz <= info.mundo_m - margem;
         let conflita = planos.iter().enumerate().any(|(j, o)| {
             j != i && distancia((planos[i].cx, planos[i].cz), (o.cx, o.cz))
-                < planos[i].raio + o.raio + 40.0
+                < raio_efetivo(planos[i].tipo, planos[i].terreno)
+                    + raio_efetivo(o.tipo, o.terreno) + 40.0
         });
         if dentro && !conflita {
             i += 1;
@@ -2318,13 +2558,33 @@ fn corregos_do_plano(info: &MundoInfo, amostra: &Amostra, plano: &Plano,
     saida
 }
 
+// Raio da pegada depois da forma do terreno, no eixo mais longo:
+// teto que nao depende do indice nem da rotacao sorteada.
+fn raio_efetivo(tipo: &str, terreno: &str) -> f32 {
+    let fator = match terreno {
+        "costa" | "rio" => 1.32,
+        "vale" => 1.28,
+        "montanha" => 0.84,
+        _ => 1.0,
+    };
+    Perfil::por_tipo(tipo).raio * fator
+}
 // Forma do assentamento pelo terreno: costa, rio e vale alongam ao longo
 // da curva de nivel, montanha compacta e mais alta, planicie redonda com
 // rotacao da semente. Capital fica redonda e sem rotacao, como sempre.
 fn forma_assentamento(plano: &Plano, semente: u64, indice: usize)
     -> (f32, f32, f32, f32) {
-    if plano.tipo == "capital" && !matches!(plano.terreno, "costa" | "rio" | "vale") {
+    // Capital e cidade muradas em planicie ficam alinhadas: rotacao
+    // sorteada punha o canto da muralha quadrada dentro do rio que
+    // o sitio circular tinha evitado, com um lado inteiro virando
+    // grade. Assentamento menor, de recorte circular, gira livre.
+    if matches!(plano.tipo, "capital" | "cidade")
+        && !matches!(plano.terreno, "costa" | "rio" | "vale") {
         return (1.0, 1.0, 0.0, 1.0);
+    }
+    if matches!(plano.tipo, "capital" | "cidade")
+        && plano.terreno == "montanha" {
+        return (0.84, 0.84, 0.0, 1.28);
     }
     let mut rng = Rng(splitmix(semente
         ^ (indice as u64).wrapping_mul(0x9e3779b97f4a7c15) ^ 0x666f726d61));
@@ -2431,7 +2691,7 @@ impl GradeCaminho {
     fn mascara_pegadas(&self,planos:&[Plano])->Vec<u32> {
         let mut mascara=vec![0u32;self.n*self.n];
         for (idx,p) in planos.iter().enumerate().take(32) {
-            let raio=p.raio*0.86;
+            let raio=raio_efetivo(p.tipo,p.terreno)*0.86;
             let i0=(((p.cx-raio)/self.celula).floor() as i64)
                 .clamp(0,self.n as i64-1) as usize;
             let i1=(((p.cx+raio)/self.celula).ceil() as i64)
@@ -2697,13 +2957,25 @@ fn rede_caminhos(info:&MundoInfo,amostra:&Amostra,planos:&mut [Plano],
 // agua. Dentro da pegada de assentamento a rua interna ja existe,
 // entao o trecho recorta e nao cobre casa nem praca.
 fn desenhar_rede(info:&MundoInfo,amostra:&Amostra,planos:&[Plano],
-                 caminhos:&mut [CaminhoRede],lod:u8)
+                 caminhos:&mut [CaminhoRede],lod:u8,semente:u64)
     -> (Vec<(String,Mesh)>,Vec<ZonaLimpeza>) {
     let mut grupos=Vec::new(); let mut zonas=Vec::new();
-    let dentro_pegada=|x:f32,z:f32| planos.iter().any(|p| {
+    // Pegada na forma de verdade: quadrado da muralha girado e
+    // alongado, circulo do recorte menor. Circulo cru deixava a fita
+    // do caminho cortar casa de canto e assentamento alongado.
+    let dentro_pegada=|x:f32,z:f32| planos.iter().enumerate().any(|(idx,p)| {
         let perfil=Perfil::por_tipo(p.tipo);
-        let limite=if perfil.muralha{perfil.meia+26.0}else{p.raio*0.84};
-        (x-p.cx).hypot(z-p.cz)<limite
+        let (sx,sz,rot,_)=forma_assentamento(p,semente,idx);
+        let (cos,sin)=(rot.cos(),rot.sin());
+        let (dx,dz)=(x-p.cx,z-p.cz);
+        let lx=(cos*dx+sin*dz)/sx;
+        let lz=(-sin*dx+cos*dz)/sz;
+        if perfil.muralha {
+            lx.abs()<=perfil.meia+26.0&&lz.abs()<=perfil.meia+26.0
+        } else {
+            let limite=(p.raio-24.0).max(30.0);
+            (lx/limite).powi(2)+(lz/limite).powi(2)<=1.0
+        }
     });
     for caminho in caminhos.iter_mut() {
         let mut m=Mesh::default();
@@ -2721,39 +2993,45 @@ fn desenhar_rede(info:&MundoInfo,amostra:&Amostra,planos:&[Plano],
         }
         if let Some(p)=caminho.pontos.last() { amostras.push(*p); }
         if amostras.len()<2 { continue; }
-        for trecho in amostras.windows(2) {
-            zonas.push(ZonaLimpeza::Segmento{x0:trecho[0].0,z0:trecho[0].1,
-                x1:trecho[1].0,z1:trecho[1].1,largura:caminho.largura+5.0});
-        }
         let molhado:Vec<bool>=amostras.iter()
             .map(|p|amostra.agua_superficie(info,p.0,p.1)).collect();
         let mut i=0usize;
         while i+1<amostras.len() {
             if molhado[i]||molhado[i+1] {
-                // Trecho molhado inteiro vira uma ponte entre margens
-                // secas, expandindo um passo para cada lado.
+                // Trecho molhado inteiro vira uma ponte entre as
+                // margens, com encontro na margem e nao um passo
+                // seco adentro: casa fica a faixa de protecao da
+                // margem e a ponte nao avanca sobre ela. Ponte
+                // nasce tambem dentro da pegada, senao caminho
+                // simples chegava no rio dentro da cidade e sumia.
                 let inicio=i.saturating_sub(1);
                 let mut fim=i+1;
                 while fim+1<amostras.len()&&(molhado[fim]||molhado[fim+1]) {
                     fim+=1;
                 }
                 let fim=(fim+1).min(amostras.len()-1);
-                let (a,b)=(amostras[inicio],amostras[fim]);
-                if !dentro_pegada((a.0+b.0)/2.0,(a.1+b.1)/2.0)
-                    || caminho.elaborado {
-                    let agua_max=amostras[inicio..=fim].iter()
-                        .map(|p|amostra.agua_mundo(p.0,p.1)
-                            .max(info.mar_m)).fold(f32::MIN,f32::max);
-                    let cota=(amostra.altura_mundo(a.0,a.1)+0.25)
-                        .max(amostra.altura_mundo(b.0,b.1)+0.25)
-                        .max(agua_max+2.1);
-                    let leito=|x:f32,z:f32| amostra.altura_mundo(x,z);
-                    let dim=ponte_caminho(&mut m,a,b,caminho.largura,cota,
-                        caminho.elaborado,lod,&leito);
-                    if lod==0 {
-                        caminho.pontes.push(PonteRede{
-                            centro:((a.0+b.0)/2.0,(a.1+b.1)/2.0),dimensao:dim});
-                    }
+                let a=if inicio<i {
+                    ((amostras[inicio].0+amostras[inicio+1].0)/2.0,
+                     (amostras[inicio].1+amostras[inicio+1].1)/2.0)
+                } else { amostras[inicio] };
+                let b=if fim+1<amostras.len()&&!molhado[fim] {
+                    ((amostras[fim].0+amostras[fim-1].0)/2.0,
+                     (amostras[fim].1+amostras[fim-1].1)/2.0)
+                } else { amostras[fim] };
+                let agua_max=amostras[inicio..=fim].iter()
+                    .map(|p|amostra.agua_mundo(p.0,p.1)
+                        .max(info.mar_m)).fold(f32::MIN,f32::max);
+                let cota=(amostra.altura_mundo(a.0,a.1)+0.25)
+                    .max(amostra.altura_mundo(b.0,b.1)+0.25)
+                    .max(agua_max+2.1);
+                let leito=|x:f32,z:f32| amostra.altura_mundo(x,z);
+                let dim=ponte_caminho(&mut m,a,b,caminho.largura,cota,
+                    caminho.elaborado,lod,&leito);
+                if lod==0 {
+                    caminho.pontes.push(PonteRede{
+                        centro:((a.0+b.0)/2.0,(a.1+b.1)/2.0),dimensao:dim});
+                    zonas.push(ZonaLimpeza::Segmento{x0:a.0,z0:a.1,
+                        x1:b.0,z1:b.1,largura:caminho.largura+5.0});
                 }
                 i=fim;
                 continue;
@@ -2761,6 +3039,10 @@ fn desenhar_rede(info:&MundoInfo,amostra:&Amostra,planos:&[Plano],
             let (a,b)=(amostras[i],amostras[i+1]);
             let meio=((a.0+b.0)/2.0,(a.1+b.1)/2.0);
             if !dentro_pegada(meio.0,meio.1) {
+                if lod==0 {
+                    zonas.push(ZonaLimpeza::Segmento{x0:a.0,z0:a.1,
+                        x1:b.0,z1:b.1,largura:caminho.largura+5.0});
+                }
                 let dx=b.0-a.0; let dz=b.1-a.1;
                 let comp=(dx*dx+dz*dz).sqrt().max(0.001);
                 let eixo=(dx/comp,dz/comp); let perp=(-eixo.1,eixo.0);
@@ -2944,12 +3226,105 @@ fn faixa_rua_y(m:&mut Mesh,x0:f32,z0:f32,x1:f32,z1:f32,largura:f32,mat:Mat,
         }
     }
 }
+// Rua interna onde cruza agua natural: fita seca ate a margem,
+// ponte estrutural sobre o trecho molhado com margem dos dois lados
+// e vao ate o limite, nada onde a rua corre dentro da agua ou entra
+// no mar sem sair. Devolve as pontes (centro, largura, profundidade)
+// para entrarem como objeto ponte na auditoria de colisao.
+fn desenhar_rua(m:&mut Mesh,ctx:&Contexto,x0:f32,z0:f32,x1:f32,z1:f32,
+                largura:f32,mat:Mat,extra:f32,lod:u8,meio_fio:bool)
+    -> Vec<((f32,f32),f32,f32,(f32,f32))> {
+    let mut pontes=Vec::new();
+    if ctx.sitio.is_none() {
+        faixa_rua_y(m,x0,z0,x1,z1,largura,mat,extra,ctx,lod,meio_fio);
+        return pontes;
+    }
+    let comp=(x1-x0).hypot(z1-z0);
+    if comp<0.5 { return pontes; }
+    let passos=(comp/8.0).ceil().max(1.0) as usize;
+    let ponto=|i:usize| {
+        let t=i as f32/passos as f32;
+        (x0+(x1-x0)*t,z0+(z1-z0)*t)
+    };
+    let molhado:Vec<bool>=(0..=passos)
+        .map(|i| { let p=ponto(i); ctx.agua_natural_local(p.0,p.1) })
+        .collect();
+    if molhado.iter().all(|v| !*v) {
+        faixa_rua_y(m,x0,z0,x1,z1,largura,mat,extra,ctx,lod,meio_fio);
+        return pontes;
+    }
+    let mut i=0usize;
+    while i<=passos {
+        if !molhado[i] {
+            let inicio=i;
+            while i<=passos && !molhado[i] { i+=1; }
+            let fim=i-1;
+            if fim>inicio {
+                let a=ponto(inicio); let b=ponto(fim);
+                faixa_rua_y(m,a.0,a.1,b.0,b.1,largura,mat,extra,ctx,lod,
+                            meio_fio);
+            }
+        } else {
+            let inicio=i;
+            while i<=passos && molhado[i] { i+=1; }
+            let fim=i-1;
+            // Ponte so com margem seca dos dois lados e vao molhado
+            // transversal. Rua ao longo do rio nao vira ponte longa.
+            let vao_molhado=(fim-inicio) as f32*(comp/passos as f32);
+            if inicio>0 && fim<passos && vao_molhado<=LIMITE_PONTE_RUA_M {
+                let pa=ponto(inicio-1); let pb=ponto(inicio);
+                let pc=ponto(fim); let pd=ponto(fim+1);
+                let a=((pa.0+pb.0)/2.0,(pa.1+pb.1)/2.0);
+                let b=((pc.0+pd.0)/2.0,(pc.1+pd.1)/2.0);
+                let base=ctx.base();
+                let leito=|x:f32,z:f32| altura_terreno(x,z,ctx) as f32-1.2;
+                let dim=ponte_caminho(m,a,b,largura,base+0.55,true,lod,
+                                      &leito);
+                let centro=((a.0+b.0)/2.0,(a.1+b.1)/2.0);
+                let (w,d)=if (b.0-a.0).abs()>=(b.1-a.1).abs() {
+                    ((b.0-a.0).abs(),dim.largura_m)
+                } else {
+                    (dim.largura_m,(b.1-a.1).abs())
+                };
+                pontes.push((centro,w,d,a));
+            }
+        }
+    }
+    pontes
+}
+// Zonas de limpeza cobrindo um quadrado inteiro (praca, adro):
+// segmentos paralelos, porque circulo de raio meia+4 deixava arvore
+// no canto da praca e segmento unico nao cobre area.
+fn zonas_quadrado_limpeza(cx:f32,cz:f32,meia:f32)
+    -> Vec<ZonaLimpeza> {
+    let mut zonas=Vec::new();
+    let passo=12.0f32;
+    let mut z=cz-meia;
+    while z<=cz+meia+0.1 {
+        zonas.push(ZonaLimpeza::Segmento{
+            x0:cx-meia,z0:z,x1:cx+meia,z1:z,largura:passo+6.0});
+        z+=passo;
+    }
+    zonas
+}
+// Raio da zona circular de uma estrutura: canto da pegada mais
+// margem, nao metade do lado maior, que deixava arvore no canto de
+// palacio e zigurate.
+fn raio_limpeza_objeto(w:f32,d:f32)->f32 {
+    ((w/2.0).powi(2)+(d/2.0).powi(2)).sqrt()+3.5
+}
 struct Geracao {
     mesh: Mesh,
     objs: Vec<Objeto>,
     zonas_limpeza: Vec<ZonaLimpeza>,
     custo_medio: f64,
     lotes_rejeitados_terreno: usize,
+    lotes_rejeitados_margem: usize,
+    travessias: Vec<TravessiaAgua>,
+    pontes_rua: usize,
+    construcoes_na_faixa_margem: usize,
+    menor_distancia_margem_m: Option<f32>,
+    menor_margem_casa_borda_m: Option<f32>,
     registros: Registros,
     vaos_emitidos: usize,
     telhados_emitidos: usize,
@@ -2968,6 +3343,9 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto,
     let ext=(perfil.raio/8.0).ceil()*8.0;
     let canal_z=perfil.canal_z();
     let pontes=perfil.pontes();
+    let canal_ativo=ctx.canal_ativo();
+    let travessias=travessias_muralha(ctx,semente);
+    let mut pontes_rua_objs:Vec<((f32,f32),f32,f32,(f32,f32))>=Vec::new();
     let passo=4.0f32;
     let n=(ext*2.0/passo) as usize+1; let mut alt=vec![0f64;n*n];
     for j in 0..n { for i in 0..n {
@@ -2992,7 +3370,7 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto,
     let celulas=if ctx.sitio.is_some(){0}else{(ext*2.0/8.0) as i32};
     for j in 0..celulas { for i in 0..celulas {
         let x=-ext+i as f32*8.0; let z=-ext+j as f32*8.0;
-        if perfil.canal && (z+4.0-canal_z).abs()<8.0 && x.abs()<perfil.meia+28.0 { continue; }
+        if canal_ativo && (z+4.0-canal_z).abs()<8.0 && x.abs()<perfil.meia+28.0 { continue; }
         let mut mat=if splitmix((i as u64)*131+(j as u64)*17+semente)%11==0 {Mat::Areia} else {Mat::Grama};
         if ctx.estilo.nome=="deserto" && mat==Mat::Grama
             && splitmix((i as u64)*71+(j as u64)*37+semente)%3!=0 { mat=Mat::Areia; }
@@ -3011,7 +3389,7 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto,
     // Canal interno continua, assentado na cota base: leito, agua plana e
     // cais de pedra dos dois lados, sempre relativos a plataforma. So
     // capital e cidade tem canal; assentamento menor nao.
-    let canal_passos=if perfil.canal{((perfil.meia+24.0)*2.0/8.0) as i32}else{0};
+    let canal_passos=if canal_ativo{((perfil.meia+24.0)*2.0/8.0) as i32}else{0};
     for i in 0..canal_passos { let x=-(perfil.meia+24.0)+i as f32*8.0;
         let (z0,z1)=(perfil.canal_curva(x,semente),perfil.canal_curva(x+8.0,semente));
         // Declive suave para as pontas, comporta segura a cota da cidade.
@@ -3028,13 +3406,16 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto,
         m.quad([x,base+0.10,z0+8.3],[x+8.0,base+0.10,z1+8.3],
                [x+8.0,base+0.10,z1+10.3],[x,base+0.10,z0+10.3],Mat::Pedra);
     }
-    if perfil.canal {
+    if canal_ativo {
+        // Zona de 40 m: agua, cais, porto e avenida de margem dos
+        // dois lados (borda externa a 18,1 m do eixo) sem arvore.
+        // A largura antiga de 27 m deixava arvore na avenida.
         let mut x=-(perfil.meia+24.0);
         while x<perfil.meia+24.0 {
             let x1=(x+32.0).min(perfil.meia+24.0);
             zonas_limpeza.push(ZonaLimpeza::Segmento {
                 x0:x,z0:perfil.canal_curva(x,semente),
-                x1,z1:perfil.canal_curva(x1,semente),largura:27.0 });
+                x1,z1:perfil.canal_curva(x1,semente),largura:40.0 });
             x=x1;
         }
         // Porto e cais na margem curva, comporta nas duas pontas.
@@ -3060,7 +3441,7 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto,
         for trecho in caminho.windows(2) {
             zonas_limpeza.push(ZonaLimpeza::Segmento {
                 x0:trecho[0].0,z0:trecho[0].1,x1:trecho[1].0,z1:trecho[1].1,
-                largura:13.0 });
+                largura:19.0 });
             let (x0,z0)=trecho[0]; let (x1,z1)=trecho[1];
             let comp=(x1-x0).hypot(z1-z0);
             if comp<1.0 { continue; }
@@ -3095,61 +3476,75 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto,
     let limite=if perfil.muralha{perfil.meia}else{ext};
     for k in -perfil.grade()..=perfil.grade() { let c=k as f32*PASSO_QUADRA;
         if c.abs()>ext-4.0 { continue; }
-        let ponte=perfil.canal && pontes.contains(&c);
+        // Avenida sobre a muralha ou fora dela nao nasce: so a
+        // estrada do portao, no eixo zero, sai da cidade.
+        if perfil.muralha && c!=0.0 && c.abs()>=perfil.meia { continue; }
+        let ponte=canal_ativo && pontes.contains(&c);
         let sul=if c==0.0{-ext}else{-limite};
         let norte=if c==0.0{ext}else{limite};
-        if perfil.canal {
+        if canal_ativo {
             let czc=perfil.canal_curva(c,semente);
-            faixa_rua_y(&mut m,c,sul,c,if ponte{czc-15.6}else{czc-8.8},LARGURA_RUA,Mat::Rua,0.14,ctx,lod,true);
-            faixa_rua_y(&mut m,c,if ponte{czc+15.6}else{czc+8.8},c,norte,LARGURA_RUA,Mat::Rua,0.14,ctx,lod,true);
+            pontes_rua_objs.extend(desenhar_rua(&mut m,ctx,c,sul,c,if ponte{czc-15.6}else{czc-8.8},LARGURA_RUA,Mat::Rua,0.14,lod,true));
+            pontes_rua_objs.extend(desenhar_rua(&mut m,ctx,c,if ponte{czc+15.6}else{czc+8.8},c,norte,LARGURA_RUA,Mat::Rua,0.14,lod,true));
         } else {
-            faixa_rua_y(&mut m,c,sul,c,norte,LARGURA_RUA,Mat::Rua,0.14,ctx,lod,true);
+            pontes_rua_objs.extend(desenhar_rua(&mut m,ctx,c,sul,c,norte,LARGURA_RUA,Mat::Rua,0.14,lod,true));
         }
-        if !perfil.canal || (c-canal_z).abs()>30.0 {
+        if !canal_ativo || (c-canal_z).abs()>30.0 {
             let oeste=if c==0.0{-ext}else{-limite};
             let leste=if c==0.0{ext}else{limite};
-            faixa_rua_y(&mut m,oeste,c,leste,c,LARGURA_RUA,Mat::Rua,0.11,ctx,lod,true);
+            pontes_rua_objs.extend(desenhar_rua(&mut m,ctx,oeste,c,leste,c,LARGURA_RUA,Mat::Rua,0.11,lod,true));
         }
     }
     for k in -perfil.grade()..=perfil.grade() { let c=k as f32*PASSO_QUADRA;
         if c.abs()>ext-4.0 { continue; }
+        if perfil.muralha && c!=0.0 && c.abs()>=perfil.meia { continue; }
         let sul=if c==0.0{-ext}else{-limite};
         let norte=if c==0.0{ext}else{limite};
         zonas_limpeza.push(ZonaLimpeza::Segmento{x0:c,z0:sul,x1:c,z1:norte,largura:LARGURA_RUA+5.0});
-        if !perfil.canal || (c-canal_z).abs()>30.0 {
+        if !canal_ativo || (c-canal_z).abs()>30.0 {
             let oeste=if c==0.0{-ext}else{-limite};
             let leste=if c==0.0{ext}else{limite};
             zonas_limpeza.push(ZonaLimpeza::Segmento{x0:oeste,z0:c,x1:leste,z1:c,largura:LARGURA_RUA+5.0});
         }
     }
-    if perfil.canal {
+    if canal_ativo {
         // Avenida da margem acompanha a curva do canal.
         let mut x=-perfil.meia;
         while x<perfil.meia {
             let x1=(x+16.0).min(perfil.meia);
-            faixa_rua_y(&mut m,x,perfil.canal_curva(x,semente)-13.1,x1,perfil.canal_curva(x1,semente)-13.1,6.0,Mat::Pedra,0.18,ctx,lod,false);
-            faixa_rua_y(&mut m,x,perfil.canal_curva(x,semente)+15.0,x1,perfil.canal_curva(x1,semente)+15.0,6.0,Mat::Pedra,0.18,ctx,lod,false);
+            pontes_rua_objs.extend(desenhar_rua(&mut m,ctx,x,perfil.canal_curva(x,semente)-13.1,x1,perfil.canal_curva(x1,semente)-13.1,6.0,Mat::Pedra,0.18,lod,false));
+            pontes_rua_objs.extend(desenhar_rua(&mut m,ctx,x,perfil.canal_curva(x,semente)+15.0,x1,perfil.canal_curva(x1,semente)+15.0,6.0,Mat::Pedra,0.18,lod,false));
             x=x1;
         }
     }
     // Praca do zigurate, ou pracinha do assentamento menor, e adro do
     // palacio onde ha palacio.
     let praca=if perfil.zigurate{(perfil.meia*0.17).max(38.0)}else{perfil.raio*0.32};
-    m.quad([-praca,base+0.16,-praca],[praca,base+0.16,-praca],
-           [praca,base+0.16,praca],[-praca,base+0.16,praca],Mat::Pedra);
-    zonas_limpeza.push(ZonaLimpeza::Circulo{x:0.0,z:0.0,raio:praca+4.0});
+    // Praca e adro tambem sao construcao: dentro da faixa de
+    // protecao da margem nao nascem, e a limpeza cobre o quadrado
+    // inteiro, canto incluido.
+    if !fura_faixa_margem(ctx,semente,0.0,0.0,praca*2.0,praca*2.0) {
+        m.quad([-praca,base+0.16,-praca],[praca,base+0.16,-praca],
+               [praca,base+0.16,praca],[-praca,base+0.16,praca],Mat::Pedra);
+        zonas_limpeza.extend(zonas_quadrado_limpeza(0.0,0.0,praca));
+    }
     if perfil.monumental {
         let pa=perfil.meia*0.58;
-        m.quad([-pa-18.0,base+0.16,-pa-18.0],[-pa+18.0,base+0.16,-pa-18.0],
-               [-pa+18.0,base+0.16,-pa+18.0],[-pa-18.0,base+0.16,-pa+18.0],Mat::Pedra);
+        if !fura_faixa_margem(ctx,semente,-pa,-pa,36.0,36.0) {
+            m.quad([-pa-18.0,base+0.16,-pa-18.0],[-pa+18.0,base+0.16,-pa-18.0],
+                   [-pa+18.0,base+0.16,-pa+18.0],[-pa-18.0,base+0.16,-pa+18.0],Mat::Pedra);
+            zonas_limpeza.extend(zonas_quadrado_limpeza(-pa,-pa,18.0));
+        }
     }
     let mut registros=registros_iniciais.clone();
     let (vaos_emitidos,telhados_emitidos,tendas_emitidas)=(0usize,0usize,0usize);
     let mut id=0u64;
     let mut lotes_rejeitados_terreno=0usize;
+    let mut lotes_rejeitados_margem=0usize;
     let lote=|m:&mut Mesh,objs:&mut Vec<Objeto>,registros:&mut Registros,
                   contagens:&mut (usize,usize,usize),
-                  id:&mut u64,rejeitados:&mut usize,cx:f32,cz:f32,rot:u8| {
+                  id:&mut u64,rejeitados:&mut usize,
+                  rejeitados_margem:&mut usize,cx:f32,cz:f32,rot:u8| {
         *id+=1;
         let dist_centro=(cx*cx+cz*cz).sqrt();
         let exclusao=if perfil.zigurate{praca+8.0}else{perfil.raio*0.34};
@@ -3172,22 +3567,26 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto,
         if perfil.densidade<1.0
             && (splitmix(semente^(*id).wrapping_mul(0x517cc1b727220a95))%1000)
                 as f32>=perfil.densidade*1000.0 { return; }
-        // Corredor das pontes livre de lote.
-        if perfil.canal && cz>perfil.canal_curva(cx,semente)-25.0
+        // Corredor das pontes do canal livre de lote, dos dois
+        // lados. Antes o corredor cobria o norte inteiro da cidade
+        // e apagava uma coluna de lotes sem necessidade.
+        if canal_ativo && (cz-perfil.canal_curva(cx,semente)).abs()<22.5
             && pontes.iter().any(|bx| (cx-bx).abs()<9.0) { return; }
         // Lote no terreno real do Enki: agua, rio, mascara fora ou declive
         // forte nao nasce, mesmo com a plataforma por cima. Contado a parte
         // das exclusoes geometricas, para o manifesto dizer o preco do sitio.
         if let Some(s)=&ctx.sitio {
-            let (wx,wz)=(s.centro_x+cx,s.centro_z+cz);
+            // Coordenada do mundo depois da forma, nao a local crua.
+            let (wx,wz)=ctx.para_mundo(cx,cz);
             let h=s.altura_real(wx,wz);
             let declive_x=(s.altura_real(wx+6.0,wz)-s.altura_real(wx-6.0,wz))/12.0;
             let declive_z=(s.altura_real(wx,wz+6.0)-s.altura_real(wx,wz-6.0))/12.0;
             let declive=(declive_x*declive_x+declive_z*declive_z).sqrt();
             let varzea=[(0.0,0.0),(-7.0,-7.0),(7.0,-7.0),(-7.0,7.0),(7.0,7.0)]
                 .iter().any(|(dx,dz)| {
-                    let hh=s.altura_real(wx+dx,wz+dz);
-                    s.agua_real(wx+dx,wz+dz)>hh-1.15 || s.rio_real(wx+dx,wz+dz)>0.12
+                    let (px,pz)=ctx.para_mundo(cx+dx,cz+dz);
+                    let hh=s.altura_real(px,pz);
+                    s.agua_real(px,pz)>hh-1.15 || s.rio_real(px,pz)>0.12
                 });
             if s.mascara_real(wx,wz)==0 || h<=s.mundo.mar_m+0.4
                 || varzea || declive>0.55 {
@@ -3223,11 +3622,17 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto,
         let (ow,od)=if rot%2==1{(d,w)}else{(w,d)};
         let (ox,oz)=(cx+fx*desloc,cz+fz*desloc);
         let transpoe=objs.iter().any(|o| {
-            o.tipo!="muro" && o.tipo!="ponte"
-                && (ow+o.w)/2.0-(ox-o.x).abs()>0.0
+            (ow+o.w)/2.0-(ox-o.x).abs()>0.0
                 && (od+o.d)/2.0-(oz-o.z).abs()>0.0
         });
         if transpoe { return; }
+        // Faixa de protecao da margem com a pegada de verdade ja
+        // sorteada: dentro da agua ou a menos de 15 m da margem,
+        // o lote nao entra, mesmo com o centro em terreno seco.
+        if fura_faixa_margem(ctx,semente,ox,oz,ow,od) {
+            *rejeitados_margem+=1;
+            return;
+        }
         // Registro so do emitido: lote rejeitado nao consome
         // unicidade nem infla a contagem do manifesto.
         if tipo==0 { registros.casas.insert(hash); }
@@ -3252,16 +3657,19 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto,
             // a fita da rua e a rua livre caia para cerca de 5 m.
             let cx=gx as f32*PASSO_QUADRA+15.0+if sub%2==0{-5.75}else{5.75};
             let cz=gz as f32*PASSO_QUADRA+15.0+if sub<2{-5.75}else{5.75};
-            if perfil.canal && (cz-perfil.canal_curva(cx,semente)).abs()<19.0 { continue; }
+            if canal_ativo && (cz-perfil.canal_curva(cx,semente)).abs()<19.0 { continue; }
             // Frente para a avenida mais proxima, alternando eixo por quadra.
             let rot=if cz>perfil.meia-20.0 {2} else if (gx+gz+sub)%2==0 {
                 if sub<2{2}else{0}
             } else if sub%2==0{3}else{1};
-            lote(&mut m,&mut objs,&mut registros,&mut contagens_lote,&mut id,&mut lotes_rejeitados_terreno,cx,cz,rot);
+            lote(&mut m,&mut objs,&mut registros,&mut contagens_lote,&mut id,&mut lotes_rejeitados_terreno,&mut lotes_rejeitados_margem,cx,cz,rot);
         }
     }}
     let mut r=Rng(splitmix(semente^0x7a69677572617465));
-    if perfil.zigurate {
+    // Monumento tambem respeita a faixa da margem, com a pegada
+    // maxima da familia: zigurate no meio do rio nao nasce.
+    if perfil.zigurate
+        && !fura_faixa_margem(ctx,semente,0.0,0.0,65.0,65.0) {
         let resultado=zigurate(&mut m,tr(0.0,0.0,fundacao(0.0,0.0)),&mut r,lod,&registros);
         registrar_resultado(&mut registros,&resultado,&mut contagens_lote);
         objs.push(Objeto{tipo:"templo",x:0.0,z:0.0,w:resultado.w,d:resultado.d,
@@ -3269,15 +3677,21 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto,
     }
     if perfil.monumental {
         let pa=perfil.meia*0.58;
+        if !fura_faixa_margem(ctx,semente,-pa,-pa-0.75,29.8,27.3) {
         let resultado=palacio(&mut m,trr(-pa,-pa,fundacao(-pa,-pa),2),&mut r,lod,&registros);
         registrar_resultado(&mut registros,&resultado,&mut contagens_lote);
         objs.push(Objeto{tipo:"palacio",x:-pa,z:-pa-resultado.desloc,
             w:resultado.w,d:resultado.d,hash:resultado.hash,
             porta:(-pa,-pa-resultado.d/2.0-1.6)});
+        }
         let t=perfil.meia-20.0;
         for (x,z,rot,papel) in [(-t,-t,0u8,"canto"),(t,-t,3,"canto"),
                                 (-t,t,1,"canal"),(t,t,2,"canal"),
                                 (0.0,-t,0,"meio"),(0.0,t,2,"meio")] {
+            let pegada_max=match papel{"canto"=>13.6,"canal"=>12.5,_=>11.7};
+            if fura_faixa_margem(ctx,semente,x,z,pegada_max,pegada_max) {
+                continue;
+            }
             let (resultado,_altura_torre,raio_torre)=torre(
                 &mut m,trr(x,z,fundacao(x,z),rot),&mut r,lod,papel,&registros);
             registrar_resultado(&mut registros,&resultado,&mut contagens_lote);
@@ -3331,10 +3745,28 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto,
         }
     }
     if perfil.muralha {
-        muralha(&mut m,&fundacao,lod,base,&perfil,semente);
-        objs.push(Objeto{tipo:"muro",x:0.0,z:-perfil.meia,w:perfil.meia*2.0,d:3.0,hash:splitmix(semente^99),porta:(0.0,-perfil.meia+4.0)});
+        muralha(&mut m,&fundacao,lod,base,&perfil,&travessias);
+        // Quatro lados como objeto, aparados no canto para nao
+        // transpor um ao outro: colisao casa-muro entra na conta.
+        let lado_obj=perfil.meia*2.0-3.0;
+        for (i,(x,z,w,d,porta)) in [
+            (0.0,-perfil.meia,lado_obj,3.0,(0.0,-perfil.meia+4.0)),
+            (0.0,perfil.meia,lado_obj,3.0,(0.0,perfil.meia-4.0)),
+            (-perfil.meia,0.0,3.0,lado_obj,(-perfil.meia+4.0,0.0)),
+            (perfil.meia,0.0,3.0,lado_obj,(perfil.meia-4.0,0.0)),
+        ].into_iter().enumerate() {
+            objs.push(Objeto{tipo:"muro",x,z,w,d,
+                hash:splitmix(semente^99^(i as u64)),porta});
+        }
     }
-    if perfil.canal {
+    // Pontes de rua sobre agua natural como objeto ponte.
+    let pontes_rua=pontes_rua_objs.len();
+    for (i,((x,z),w,d,porta)) in pontes_rua_objs.into_iter().enumerate() {
+        objs.push(Objeto{tipo:"ponte",x,z,w,d,
+            hash:splitmix(semente^0x706f6e7465^(i as u64)),
+            porta});
+    }
+    if canal_ativo {
         for bx in pontes {
             let bz=perfil.canal_curva(bx,semente);
             arco_ponte(&mut m,trr(bx,bz,base,1),31.0,8.8,2.1,Mat::Tijolo,lod);
@@ -3343,8 +3775,11 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto,
         }
     }
     for o in &objs {
+        // Muro e ponte ja tem zona propria (segmento da muralha e
+        // da rua); circulo do muro apagava a cidade inteira.
+        if o.tipo=="muro"||o.tipo=="ponte" { continue; }
         zonas_limpeza.push(ZonaLimpeza::Circulo {
-            x:o.x,z:o.z,raio:(o.w.max(o.d)/2.0+3.5).max(6.0) });
+            x:o.x,z:o.z,raio:raio_limpeza_objeto(o.w,o.d).max(6.0) });
     }
     if perfil.muralha {
         let meia=perfil.meia;
@@ -3375,7 +3810,70 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto,
             cx*cx+cz*cz<=limite*limite || perto_corrego(cx,cz)
         });
     }
-    Geracao{mesh:m,objs,zonas_limpeza,custo_medio,lotes_rejeitados_terreno,registros,
+    // Auditoria de disposicao medida nos objetos emitidos, nao so
+    // declarada: menor distancia da pegada a margem (agua natural
+    // amostrada a cada 4 m, canal pela curva, corrego pela
+    // polilinha), construcoes dentro da faixa e menor margem de
+    // casa ate a borda. Muro e ponte sao infraestrutura da agua e
+    // ficam fora da conta da faixa.
+    let mut pontos_agua:Vec<(f32,f32)>=Vec::new();
+    if ctx.sitio.is_some() {
+        let mut z=-ext;
+        while z<=ext {
+            let mut x=-ext;
+            while x<=ext {
+                if ctx.agua_natural_local(x,z) {
+                    pontos_agua.push((x,z));
+                }
+                x+=4.0;
+            }
+            z+=4.0;
+        }
+    }
+    let mut menor_margem:Option<f32>=None;
+    let mut na_faixa=0usize;
+    let mut menor_borda:Option<f32>=None;
+    for o in &objs {
+        if o.tipo=="casa" {
+            let borda=if perfil.muralha {
+                perfil.meia-(o.x.abs()+o.w/2.0).max(o.z.abs()+o.d/2.0)
+            } else {
+                perfil.raio-((o.x*o.x+o.z*o.z).sqrt()
+                    +(o.w*o.w+o.d*o.d).sqrt()/2.0)
+            }*ctx.escala_min();
+            menor_borda=Some(menor_borda.map_or(borda,|v:f32|v.min(borda)));
+        }
+        if o.tipo=="muro"||o.tipo=="ponte" { continue; }
+        let mut dist=f32::INFINITY;
+        for &(px,pz) in &pontos_agua {
+            if (px-o.x).abs()>120.0||(pz-o.z).abs()>120.0 { continue; }
+            dist=dist.min(distancia_ponto_caixa(px,pz,o.x,o.z,o.w,o.d));
+        }
+        if canal_ativo {
+            let mut x=-(perfil.meia+24.0);
+            while x<=perfil.meia+24.0 {
+                let z=perfil.canal_curva(x,semente);
+                dist=dist.min(distancia_ponto_caixa(x,z,o.x,o.z,o.w,o.d)-8.0);
+                x+=4.0;
+            }
+        }
+        for caminho in &ctx.corregos {
+            for trecho in caminho.windows(2) {
+                dist=dist.min(distancia_segmento_caixa(
+                    trecho[0],trecho[1],o.x,o.z,o.w,o.d)-2.6);
+            }
+        }
+        if dist.is_finite() {
+            let dist=dist*ctx.escala_min();
+            if dist<FAIXA_PROTECAO_MARGEM_M-0.01 { na_faixa+=1; }
+            menor_margem=Some(menor_margem.map_or(dist,|v:f32|v.min(dist)));
+        }
+    }
+    Geracao{mesh:m,objs,zonas_limpeza,custo_medio,lotes_rejeitados_terreno,
+        lotes_rejeitados_margem,travessias,pontes_rua,
+        construcoes_na_faixa_margem:na_faixa,
+        menor_distancia_margem_m:menor_margem,
+        menor_margem_casa_borda_m:menor_borda,registros,
         vaos_emitidos:vaos_emitidos+contagens_lote.0,
         telhados_emitidos:telhados_emitidos+contagens_lote.1,
         tendas_emitidas:tendas_emitidas+contagens_lote.2}
@@ -3911,23 +4409,44 @@ fn torre(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8,papel:&str,
         },h,raio);
     }
 }
-fn muralha(m:&mut Mesh,fundacao:&dyn Fn(f32,f32)->f32,lod:u8,base:f32,perfil:&Perfil,semente:u64) {
+fn muralha(m:&mut Mesh,fundacao:&dyn Fn(f32,f32)->f32,lod:u8,base:f32,
+           perfil:&Perfil,travessias:&[TravessiaAgua]) {
     let meia=perfil.meia;
-    // Quatro lados continuos ate o portao, sem ilha nem vao sobrando.
-    for lado in 0..4 {
-        // Trechos de 30 m entre o portao (meio vao 5.5) e o canto.
-        let mut inicio=5.5f32;
-        while inicio<meia-0.1 {
-            let fim=(inicio+PASSO_QUADRA).min(meia);
-            let centro=(inicio+fim)/2.0; let comprimento=fim-inicio+0.04;
-            for sinal in [-1.0f32,1.0] {
-                let c=sinal*centro;
-                // Leste e oeste tem passagem de agua do canal com
-                // grade, so onde o perfil tem canal de verdade.
-                let cz=perfil.canal_curva(if lado==2{-meia}else{meia},semente);
-                if perfil.canal && lado>=2 && c>cz-15.0 && c<cz+15.0 { continue; }
-                let (x,z,w,d)=match lado{0=>(c,-meia,comprimento,3.0),1=>(c,meia,comprimento,3.0),
-                    2=>(-meia,c,3.0,comprimento),_=>(meia,c,3.0,comprimento)};
+    // Quatro lados continuos ate o portao e ate cada travessia de
+    // agua. Intervalo livre do lado menos portao e menos abertura
+    // de agua, fatiado em trechos de ate 30 m: parede solida nao
+    // represando rio nem canal, e abertura nao vira buraco de 30 m
+    // por arredondamento de trecho.
+    for lado in 0..4u8 {
+        let mut aberturas:Vec<(f32,f32)>=vec![(-5.5,5.5)];
+        for t in travessias.iter().filter(|t|t.lado==lado) {
+            aberturas.push((t.centro-t.largura/2.0,
+                            t.centro+t.largura/2.0));
+        }
+        aberturas.sort_by(|a,b|a.0.partial_cmp(&b.0)
+            .unwrap_or(Ordering::Equal));
+        let mut livres:Vec<(f32,f32)>=Vec::new();
+        let mut cursor=-meia;
+        for (ini,fim) in aberturas {
+            if ini>cursor {
+                livres.push((cursor,ini.min(meia)));
+            }
+            cursor=cursor.max(fim);
+        }
+        if cursor<meia {
+            livres.push((cursor,meia));
+        }
+        for (ini,fim) in livres {
+            let mut inicio=ini;
+            while inicio<fim-0.05 {
+                let fim_trecho=(inicio+PASSO_QUADRA).min(fim);
+                let centro=(inicio+fim_trecho)/2.0;
+                let comprimento=fim_trecho-inicio+0.04;
+                let (x,z,w,d)=match lado{
+                    0=>(centro,-meia,comprimento,3.0),
+                    1=>(centro,meia,comprimento,3.0),
+                    2=>(-meia,centro,3.0,comprimento),
+                    _=>(meia,centro,3.0,comprimento)};
                 let t=tr(x,z,fundacao(x,z));
                 frustum(m,t,w,d,0.0,10.8,0.8,Mat::Tijolo);
                 ameias(m,t,w-1.6,d-1.6,10.8,Mat::Parede2,lod,0.0);
@@ -3942,31 +4461,48 @@ fn muralha(m:&mut Mesh,fundacao:&dyn Fn(f32,f32)->f32,lod:u8,base:f32,perfil:&Pe
                 let (pw,pd)=if lado<2{(comprimento,0.28)}else{(0.28,comprimento)};
                 frustum(m,tr(px,pz,fundacao(x,z)),pw,pd,10.8,11.55,0.04,Mat::Tijolo);
                 m.conta("caminho_ronda");
+                inicio=fim_trecho;
             }
-            inicio=fim;
         }
-        if perfil.canal && lado>=2 {
-            // Passagem do canal: pilares nas margens, verga por cima e grade.
-            let x=if lado==2{-meia}else{meia};
-            let canal_z=perfil.canal_curva(x,semente);
-            for dz in [-9.5f32,9.5] {
-                frustum(m,tr(x,canal_z+dz,fundacao(x,canal_z+dz)),3.4,3.0,0.0,7.3,0.5,Mat::Tijolo);
+        // Grade inferior de escoamento em cada travessia: pilares
+        // nas margens, verga por cima, soleira submersa, montantes
+        // verticais a cada metro e tres travessas horizontais na
+        // parte baixa. Agua passa, barco e tronco nao.
+        for travessia in travessias.iter().filter(|t|t.lado==lado) {
+            let centro=travessia.centro;
+            let largura=travessia.largura;
+            let (x,z)=match lado{0=>(centro,-meia),1=>(centro,meia),
+                2=>(-meia,centro),_=>(meia,centro)};
+            let horizontal=lado<2;
+            let ponto=|ao_longo:f32| match lado{
+                0=>(ao_longo,-meia),1=>(ao_longo,meia),
+                2=>(-meia,ao_longo),_=>(meia,ao_longo)};
+            for desloc in [-largura/2.0-0.5,largura/2.0+0.5] {
+                let (px,pz)=ponto(centro+desloc);
+                let (w,d)=if horizontal{(3.0,3.4)}else{(3.4,3.0)};
+                frustum(m,tr(px,pz,fundacao(px,pz)),w,d,0.0,7.3,0.5,Mat::Tijolo);
             }
-            let t=tr(x,canal_z,fundacao(x,canal_z));
-            frustum(m,t,3.4,22.0,3.4,7.3,0.5,Mat::Tijolo);
-            ameias(m,t,2.1,20.7,7.3,Mat::Parede2,lod,0.0);
-            // Grade de agua na base da muralha: soleira submersa,
-            // montantes verticais densos, tres travessas horizontais
-            // e marco lateral. Agua passa, barco e tronco nao.
-            frustum(m,tr(x,canal_z,base-1.25),1.15,17.4,0.0,0.55,0.08,Mat::Pedra);
-            for i in 0..17 { let z=canal_z-8.0+i as f32;
-                cilindro(m,tr(x,z,base-1.15),0.0,0.0,0.10,0.10,0.0,4.55,6,Mat::Madeira,false);
-                m.conta("barra_grade_agua"); }
+            let t=tr(x,z,fundacao(x,z));
+            let (w,d)=if horizontal{(largura+2.0,3.4)}else{(3.4,largura+2.0)};
+            frustum(m,t,w,d,3.4,7.3,0.5,Mat::Tijolo);
+            ameias(m,t,w-1.3,d-1.3,7.3,Mat::Parede2,lod,0.0);
+            let (sw,sd)=if horizontal{(largura-0.6,1.15)}else{(1.15,largura-0.6)};
+            frustum(m,tr(x,z,base-1.25),sw,sd,0.0,0.55,0.08,Mat::Pedra);
+            let barras=((largura-1.0).floor() as i32).max(1);
+            for i in 0..barras {
+                let pos=centro-largura/2.0+0.5+i as f32
+                    *(largura-1.0)/barras.max(1) as f32;
+                let (px,pz)=ponto(pos);
+                cilindro(m,tr(px,pz,base-1.15),0.0,0.0,0.10,0.10,0.0,4.55,6,Mat::Madeira,false);
+                m.conta("barra_grade_agua");
+            }
             for y in [0.15f32,1.35,2.55] {
-                frustum(m,tr(x,canal_z,base+y),0.28,16.8,0.0,0.24,0.03,Mat::Madeira);
+                let (tw,td)=if horizontal{(largura-0.4,0.28)}else{(0.28,largura-0.4)};
+                frustum(m,tr(x,z,base+y),tw,td,0.0,0.24,0.03,Mat::Madeira);
             }
-            for dz in [-8.45f32,8.45] {
-                frustum(m,tr(x,canal_z+dz,base-1.15),0.65,0.65,0.0,4.55,0.08,Mat::Madeira);
+            for desloc in [-largura/2.0+0.45,largura/2.0-0.45] {
+                let (px,pz)=ponto(centro+desloc);
+                frustum(m,tr(px,pz,base-1.15),0.65,0.65,0.0,4.55,0.08,Mat::Madeira);
             }
             m.conta("grade_agua_muralha");
         }
@@ -4016,85 +4552,278 @@ fn muralha(m:&mut Mesh,fundacao:&dyn Fn(f32,f32)->f32,lod:u8,base:f32,perfil:&Pe
     }
 }
 
-fn conectividade(objs:&[Objeto],perfil:&Perfil)->(usize,usize) {
-    let canal=perfil.canal; let canal_z=perfil.canal_z();
+fn conectividade(objs:&[Objeto],ctx:&Contexto,semente:u64)->(usize,usize) {
+    let perfil=ctx.perfil;
+    let canal=ctx.canal_ativo(); let canal_z=perfil.canal_z();
     let pontes=perfil.pontes(); let grade=perfil.grade();
-    // Grafo de ruas de verdade: avenidas a cada 30 m, canal sem avenida,
-    // travessia so pelas tres pontes, passeio do cais ligando as margens.
+    // Grafo de ruas de verdade: avenidas dentro da muralha, canal
+    // sem avenida, travessia so pelas pontes, passeio do cais
+    // ligando as margens, portao ligando para fora e rio natural
+    // cortando no, com ponte ligando margem seca a margem seca.
+    // Avenida nao atravessa muralha fora do portao no grafo, como
+    // nao atravessa na geometria.
+    let ext=(perfil.raio/8.0).ceil()*8.0;
+    let avenidas:Vec<f32>=(-grade..=grade).map(|k|k as f32*PASSO_QUADRA)
+        .filter(|c| c.abs()<=ext-4.0
+            && !(perfil.muralha && *c!=0.0 && c.abs()>=perfil.meia))
+        .collect();
     let mut nos:Vec<(f32,f32)>=Vec::new();
-    let mut indice=BTreeMap::new();
-    let no=|nos:&mut Vec<(f32,f32)>,indice:&mut BTreeMap<(i32,i32),usize>,x:f32,z:f32|->usize{
-        let chave=((x*2.0) as i32,(z*2.0) as i32);
-        *indice.entry(chave).or_insert_with(||{nos.push((x,z));nos.len()-1})
-    };
+    let mut indice:BTreeMap<(i32,i32),usize>=BTreeMap::new();
     let mut adj:Vec<Vec<usize>>=Vec::new();
-    let liga=|adj:&mut Vec<Vec<usize>>,a:usize,b:usize|{
-        while adj.len()<=a.max(b) { adj.push(Vec::new()); }
-        adj[a].push(b); adj[b].push(a);
+    let no=|nos:&mut Vec<(f32,f32)>,
+                indice:&mut BTreeMap<(i32,i32),usize>,
+                adj:&mut Vec<Vec<usize>>,x:f32,z:f32|->Option<usize>{
+        if ctx.agua_natural_local(x,z) { return None; }
+        let chave=((x*2.0).round() as i32,(z*2.0).round() as i32);
+        if let Some(&i)=indice.get(&chave) { return Some(i); }
+        nos.push((x,z)); adj.push(Vec::new());
+        indice.insert(chave,nos.len()-1);
+        Some(nos.len()-1)
     };
-    for k in -grade..=grade { let c=k as f32*PASSO_QUADRA;
-        let mut anterior:Option<usize>=None;
-        for j in -grade..=grade { let z=j as f32*PASSO_QUADRA;
-            if (z-canal_z).abs()<1.0 { continue; }
-            let i=no(&mut nos,&mut indice,c,z);
-            if let Some(a)=anterior {
-                let z_ant=nos[a].1;
-                // Cruzar o canal so onde tem ponte; sem canal, cruza livre.
-                if !(canal && z_ant<canal_z && z>canal_z
-                    && !pontes.contains(&c)) {
+    let liga=|adj:&mut Vec<Vec<usize>>,a:usize,b:usize|{
+        if a!=b && !adj[a].contains(&b) {
+            adj[a].push(b); adj[b].push(a);
+        }
+    };
+    // Linhas verticais e horizontais de avenida.
+    for &c in &avenidas {
+        let mut anterior:Option<(usize,f32)>=None;
+        for &z in &avenidas {
+            if canal && (z-canal_z).abs()<1.0 { continue; }
+            let Some(i)=no(&mut nos,&mut indice,&mut adj,c,z) else {
+                continue;
+            };
+            if let Some((a,z_ant))=anterior {
+                let barreira_canal=canal && z_ant<canal_z && z>canal_z
+                    && !pontes.contains(&c);
+                // Falha de no molhado vira ponte se o vao molhado
+                // cabe no limite da ponte de rua.
+                if !barreira_canal && z-z_ant<=LIMITE_PONTE_RUA_M+PASSO_QUADRA {
                     liga(&mut adj,a,i);
                 }
             }
-            anterior=Some(i);
+            anterior=Some((i,z));
         }
-        // Passeios do cais entram no grafo nas avenidas.
-        for z in [canal_z-13.1,canal_z+15.0] {
-            let i=no(&mut nos,&mut indice,c,z);
-            let alvo=no(&mut nos,&mut indice,c,if z<canal_z{canal_z-PASSO_QUADRA}else{canal_z+PASSO_QUADRA});
-            liga(&mut adj,i,alvo);
-            if pontes.contains(&c) {
-                let outro=no(&mut nos,&mut indice,c,
-                    if z<canal_z{canal_z+15.0}else{canal_z-13.1});
-                liga(&mut adj,i,outro);
+        if canal {
+            for z in [canal_z-13.1,canal_z+15.0] {
+                let Some(i)=no(&mut nos,&mut indice,&mut adj,c,z) else {
+                    continue;
+                };
+                let alvo_z=if z<canal_z{canal_z-PASSO_QUADRA}
+                    else{canal_z+PASSO_QUADRA};
+                if let Some(alvo)=no(&mut nos,&mut indice,&mut adj,c,alvo_z) {
+                    liga(&mut adj,i,alvo);
+                }
+                if pontes.contains(&c) {
+                    let outro_z=if z<canal_z{canal_z+15.0}
+                        else{canal_z-13.1};
+                    if let Some(outro)=no(&mut nos,&mut indice,&mut adj,
+                                          c,outro_z) {
+                        liga(&mut adj,i,outro);
+                    }
+                }
             }
         }
     }
-    for j in -grade..=grade { let z=j as f32*PASSO_QUADRA;
-        if (z-canal_z).abs()<1.0 { continue; }
-        let mut anterior:Option<usize>=None;
-        for k in -grade..=grade { let c=k as f32*PASSO_QUADRA;
-            let i=no(&mut nos,&mut indice,c,z);
-            if let Some(a)=anterior { liga(&mut adj,a,i); }
-            anterior=Some(i);
+    for &z in &avenidas {
+        if canal && (z-canal_z).abs()<=30.0 { continue; }
+        let mut anterior:Option<(usize,f32)>=None;
+        for &c in &avenidas {
+            let Some(i)=no(&mut nos,&mut indice,&mut adj,c,z) else {
+                continue;
+            };
+            if let Some((a,c_ant))=anterior {
+                if c-c_ant<=LIMITE_PONTE_RUA_M+PASSO_QUADRA {
+                    liga(&mut adj,a,i);
+                }
+            }
+            anterior=Some((i,c));
         }
     }
-    for z in [canal_z-13.1,canal_z+15.0] {
-        let mut anterior:Option<usize>=None;
-        for k in -grade..=grade { let c=k as f32*PASSO_QUADRA;
-            let i=no(&mut nos,&mut indice,c,z);
-            if let Some(a)=anterior { liga(&mut adj,a,i); }
-            anterior=Some(i);
+    if canal {
+        for z in [canal_z-13.1,canal_z+15.0] {
+            let mut anterior:Option<(usize,f32)>=None;
+            for &c in &avenidas {
+                let Some(i)=no(&mut nos,&mut indice,&mut adj,c,z) else {
+                    continue;
+                };
+                if let Some((a,c_ant))=anterior {
+                    if c-c_ant<=LIMITE_PONTE_RUA_M+PASSO_QUADRA {
+                        liga(&mut adj,a,i);
+                    }
+                }
+                anterior=Some((i,c));
+            }
         }
+    }
+    // Portoes ligam a avenida do eixo para fora da muralha.
+    if perfil.muralha {
+        let dentro=avenidas.iter().copied()
+            .filter(|c|c.abs()<perfil.meia)
+            .fold(0.0f32,|a,c|a.max(c.abs()));
+        for (gx,gz,ix,iz) in [(0.0,-perfil.meia,0.0,-dentro),
+                              (0.0,perfil.meia,0.0,dentro),
+                              (-perfil.meia,0.0,-dentro,0.0),
+                              (perfil.meia,0.0,dentro,0.0)] {
+            if let (Some(g),Some(i))=(no(&mut nos,&mut indice,&mut adj,gx,gz),
+                                      no(&mut nos,&mut indice,&mut adj,ix,iz)) {
+                liga(&mut adj,g,i);
+            }
+        }
+    }
+    // Caminho de ronda sobre a muralha: nos no perimetro ligados
+    // ao longo do lado, quebrados onde travessia de agua ou portao
+    // interrompe a ronda. Sem isto muro de lado cortado pelo rio
+    // parecia ilhado mesmo com ronda e ponte chegando nele.
+    let mut ronda:Vec<usize>=Vec::new();
+    if perfil.muralha {
+        let travessias=travessias_muralha(ctx,semente);
+        let meia=perfil.meia;
+        let mut perimetro:Vec<(f32,f32,u8)>=Vec::new();
+        let mut pos=-meia;
+        while pos<=meia {
+            perimetro.push((pos,-meia,0));
+            perimetro.push((pos,meia,1));
+            perimetro.push((-meia,pos,2));
+            perimetro.push((meia,pos,3));
+            pos+=PASSO_QUADRA;
+        }
+        let mut ultimo:Vec<Option<(usize,f32)>>=vec![None;4];
+        for (x,z,lado) in perimetro {
+            let ao_longo=if lado<2{x}else{z};
+            let em_abertura=travessias.iter().any(|t|t.lado==lado
+                && ao_longo>t.centro-t.largura/2.0
+                && ao_longo<t.centro+t.largura/2.0)
+                || ao_longo.abs()<5.5;
+            if em_abertura {
+                ultimo[lado as usize]=None;
+                continue;
+            }
+            // No de ronda nao usa o teste de agua do chao: a ronda
+            // fica no topo da muralha, acima da travessia vizinha.
+            let chave=((x*2.0).round() as i32,(z*2.0).round() as i32);
+            let i=*indice.entry(chave).or_insert_with(||{
+                nos.push((x,z)); adj.push(Vec::new()); nos.len()-1});
+            if !ronda.contains(&i) { ronda.push(i); }
+            if let Some((a,pos_ant))=ultimo[lado as usize] {
+                if ao_longo-pos_ant<=PASSO_QUADRA+1.0 {
+                    liga(&mut adj,a,i);
+                }
+            }
+            ultimo[lado as usize]=Some((i,ao_longo));
+            // Ronda encosta no portao e na avenida do eixo.
+            if ao_longo.abs()<=PASSO_QUADRA {
+                let dentro=avenidas.iter().copied()
+                    .filter(|c|c.abs()<meia)
+                    .fold(0.0f32,|a,c|a.max(c.abs()));
+                let (ix,iz)=match lado{0=>(x,-dentro),1=>(x,dentro),
+                    2=>(-dentro,z),_=>(dentro,z)};
+                if let Some(alvo)=no(&mut nos,&mut indice,&mut adj,ix,iz) {
+                    if (ix-x).hypot(iz-z)<=PASSO_QUADRA+26.0 {
+                        liga(&mut adj,i,alvo);
+                    }
+                }
+            }
+        }
+        // Cantos ligam lados vizinhos da ronda.
+        for (cx,cz) in [(-meia,-meia),(meia,-meia),(-meia,meia),(meia,meia)] {
+            let perto:Vec<usize>=ronda.iter().copied().filter(|&i|{
+                (nos[i].0-cx).hypot(nos[i].1-cz)<=PASSO_QUADRA+1.0
+            }).collect();
+            for a in &perto { for b in &perto { liga(&mut adj,*a,*b); } }
+        }
+    }
+    if nos.is_empty() {
+        return (0,objs.len());
     }
     let base=nos.len();
-    for o in objs { nos.push(o.porta); }
-    while adj.len()<nos.len() { adj.push(Vec::new()); }
+    for o in objs { nos.push(o.porta); adj.push(Vec::new()); }
     for (k,o) in objs.iter().enumerate() {
-        let mut melhor=0; let mut dist=f32::MAX;
+        // Porta so conecta se a rua passa perto dela de verdade.
+        // Ligar na rua mais proxima a qualquer distancia declarava
+        // conectado objeto ilhado no meio do rio.
+        let mut melhor:Option<usize>=None; let mut dist=f32::MAX;
         for (i,no) in nos.iter().enumerate().take(base) {
             let d=(no.0-o.porta.0).powi(2)+(no.1-o.porta.1).powi(2);
-            if d<dist {dist=d;melhor=i;} }
-        liga(&mut adj,base+k,melhor);
+            if d<dist {dist=d;melhor=Some(i);} }
+        if dist<=26.0f32.powi(2) {
+            if let Some(melhor)=melhor {
+                liga(&mut adj,base+k,melhor);
+            }
+        }
     }
-    let inicio=indice[&(0,(-grade as f32*PASSO_QUADRA*2.0) as i32)];
-    let mut visto=vec![false;nos.len()]; let mut fila=VecDeque::from([inicio]); visto[inicio]=true;
-    while let Some(i)=fila.pop_front() { for j in &adj[i] { if !visto[*j]{visto[*j]=true;fila.push_back(*j);} } }
+    // Muro conecta pela ronda do proprio lado, nao so pela porta
+    // no meio do lado, que pode cair bem na travessia do rio.
+    if perfil.muralha {
+        for (k,o) in objs.iter().enumerate() {
+            if o.tipo!="muro" { continue; }
+            for &i in &ronda {
+                let (x,z)=nos[i];
+                let mesmo_lado=if o.w>o.d {
+                    (z-o.z).abs()<1.0
+                } else {
+                    (x-o.x).abs()<1.0
+                };
+                if mesmo_lado {
+                    liga(&mut adj,base+k,i);
+                }
+            }
+        }
+    }
+    // Ponte conecta pelas duas margens: cada ponta liga no no de
+    // rua perto dela e em objeto cuja porta encosta na ponta, como
+    // o muro oeste da capital, alcancado pela ponte sobre o rio.
+    for (k,o) in objs.iter().enumerate() {
+        if o.tipo!="ponte" { continue; }
+        let pontas=if o.w>=o.d {
+            [(o.x-o.w/2.0,o.z),(o.x+o.w/2.0,o.z)]
+        } else {
+            [(o.x,o.z-o.d/2.0),(o.x,o.z+o.d/2.0)]
+        };
+        for ponta in pontas {
+            let mut melhor:Option<usize>=None; let mut dist=f32::MAX;
+            for (i,no) in nos.iter().enumerate().take(base) {
+                let d=(no.0-ponta.0).powi(2)+(no.1-ponta.1).powi(2);
+                if d<dist {dist=d;melhor=Some(i);} }
+            if dist<=48.0f32.powi(2) {
+                if let Some(melhor)=melhor {
+                    liga(&mut adj,base+k,melhor);
+                }
+            }
+            for (j,outro) in objs.iter().enumerate() {
+                if j!=k && (outro.porta.0-ponta.0).hypot(
+                    outro.porta.1-ponta.1)<=16.0 {
+                    liga(&mut adj,base+k,base+j);
+                }
+            }
+        }
+    }
+    let inicio=indice.get(&(0,0)).copied().unwrap_or(0);
+    let mut visto=vec![false;nos.len()];
+    let mut fila=VecDeque::from([inicio]); visto[inicio]=true;
+    while let Some(i)=fila.pop_front() {
+        for j in &adj[i] {
+            if !visto[*j]{visto[*j]=true;fila.push_back(*j);}
+        }
+    }
+    for (k,o) in objs.iter().enumerate() {
+        if !visto[base+k] {
+            eprintln!("desconectado {} porta {:.0},{:.0}",o.tipo,
+                      o.porta.0,o.porta.1);
+        }
+    }
     (objs.iter().enumerate().filter(|(k,_)|visto[base+k]).count(),objs.len())
 }
+
 fn transposicao(objs:&[Objeto])->(usize,f32) {
+    // Construcao contra construcao, muro e ponte entra na conta:
+    // casa encostada na muralha ou sobre a ponte e colisao. So par
+    // de infraestrutura com infraestrutura fica fora, porque ponte
+    // encontra muralha e grade de proposito na travessia.
+    let infra=|o:&Objeto| o.tipo=="muro"||o.tipo=="ponte";
     let mut pares=0; let mut maior=0f32;
     for i in 0..objs.len() { for j in i+1..objs.len() {
-        if objs[i].tipo=="muro"||objs[j].tipo=="muro"||objs[i].tipo=="ponte"||objs[j].tipo=="ponte" {continue;}
+        if infra(&objs[i])&&infra(&objs[j]) {continue;}
         pares+=1;
         let ox=(objs[i].w+objs[j].w)/2.0-(objs[i].x-objs[j].x).abs();
         let oz=(objs[i].d+objs[j].d)/2.0-(objs[i].z-objs[j].z).abs();
@@ -4610,7 +5339,15 @@ fn executar() -> Result<(), String> {
         corrego_m: f32,
         corrego_ligado: bool,
         rio_natural: bool,
+        canal_ativo: bool,
         grade_agua_muralha: bool,
+        grades_agua_muralha: usize,
+        travessias: Vec<TravessiaAgua>,
+        pontes_rua: usize,
+        lotes_rejeitados_margem: usize,
+        construcoes_na_faixa_margem: usize,
+        menor_distancia_margem_m: Option<f32>,
+        menor_margem_casa_borda_m: Option<f32>,
         margem_casa_borda_m: f32,
         depth: i32,
         pai: Option<usize>,
@@ -4628,6 +5365,7 @@ fn executar() -> Result<(), String> {
     let mut alcancados = 0usize;
     let mut total_conectividade = 0usize;
     let mut rejeitados = 0usize;
+    let mut rejeitados_margem = 0usize;
     let mut custo_soma = 0.0f64;
     let mut contagem: BTreeMap<&'static str, usize> = BTreeMap::new();
     let mut hashes_observados: BTreeSet<u64> = BTreeSet::new();
@@ -4643,10 +5381,9 @@ fn executar() -> Result<(), String> {
                                   semente: u64,
                                   registros: &mut Registros|
         -> Mesh {
-        let perfil = ctx.perfil;
         let grupo = format!("assentamento_{indice}_{}", plano.tipo);
         let cota = ctx.base();
-        let forma = forma_assentamento(plano, op.semente, indice);
+        let forma = ctx.forma;
         // Principal sempre LOD0, tambem em vila, aldeia e povoado:
         // interior e vao real nao podem sumir no assentamento
         // pequeno. LOD1 e a silhueta simplificada do mesmo lugar.
@@ -4676,12 +5413,13 @@ fn executar() -> Result<(), String> {
         let casas = principal.objs.iter()
             .filter(|o| o.tipo == "casa").count();
         let (pares_i, maior_i) = transposicao(&principal.objs);
-        let (alc_i, total_i) = conectividade(&principal.objs, &perfil);
+        let (alc_i, total_i) = conectividade(&principal.objs, ctx, semente);
         pares += pares_i;
         maior = maior.max(maior_i);
         alcancados += alc_i;
         total_conectividade += total_i;
         rejeitados += principal.lotes_rejeitados_terreno;
+        rejeitados_margem += principal.lotes_rejeitados_margem;
         custo_soma += principal.custo_medio;
         total_objetos += principal.objs.len();
         total_casas += casas;
@@ -4710,7 +5448,17 @@ fn executar() -> Result<(), String> {
                 .sum::<f32>()).sum::<f32>(),
             corrego_ligado: !ctx.corregos.is_empty(),
             rio_natural: ctx.rio_natural,
-            grade_agua_muralha: perfil.muralha && perfil.canal,
+            canal_ativo: ctx.canal_ativo(),
+            grade_agua_muralha: !principal.travessias.is_empty(),
+            grades_agua_muralha: principal.travessias.len(),
+            travessias: principal.travessias.clone(),
+            pontes_rua: principal.pontes_rua,
+            lotes_rejeitados_margem: principal.lotes_rejeitados_margem,
+            construcoes_na_faixa_margem:
+                principal.construcoes_na_faixa_margem,
+            menor_distancia_margem_m: principal.menor_distancia_margem_m,
+            menor_margem_casa_borda_m:
+                principal.menor_margem_casa_borda_m,
             margem_casa_borda_m: MARGEM_CASA_BORDA,
             depth: plano.depth,
             pai: plano.pai,
@@ -4768,28 +5516,41 @@ fn executar() -> Result<(), String> {
                 let sitio = montar_sitio(path, &info, &amostra, plano,
                                          hw.retalho_passo_min_m)?;
                 let forma_ctx = forma_assentamento(plano, op.semente, i);
-                // Rio natural dentro da pegada manda na agua: nao
-                // nasce corrego artificial paralelo, o caminho cruza
-                // o rio de verdade com ponte estrutural.
+                // Rio natural dentro da muralha manda na agua: nao
+                // nasce canal nem corrego artificial paralelo, a rua
+                // cruza com ponte e a muralha abre grade onde a agua
+                // atravessa. Agua so perto, fora da muralha, nao
+                // suprime o corrego: antes qualquer agua dentro de
+                // 88% do raio contava como rio dentro da cidade e
+                // cidade com rio do lado de fora ficava sem ligacao
+                // do canal a fonte, com canal artificial cruzando o
+                // rio de verdade dentro da capital.
+                let perfil_plano=Perfil::por_tipo(plano.tipo);
+                let alcance=if perfil_plano.muralha{perfil_plano.meia}
+                    else{plano.raio*0.84};
+                let (fsx,fsz,frot,_)=forma_ctx;
+                let (fcos,fsin)=(frot.cos(),frot.sin());
                 let mut pontos_rio=0usize;
-                let alcance=plano.raio*0.88;
-                let passo=(amostra.celula*0.75).max(8.0);
                 let mut yy=-alcance;
                 while yy<=alcance {
                     let mut xx=-alcance;
                     while xx<=alcance {
-                        if xx*xx+yy*yy<=alcance*alcance {
-                            let (wx,wz)=(plano.cx+xx,plano.cz+yy);
-                            if sitio.mascara_real(wx,wz)==1
-                                && (sitio.rio_real(wx,wz)>0.30
-                                    || sitio.agua_real(wx,wz)
-                                        > sitio.altura_real(wx,wz)+0.20) {
+                        let dentro=if perfil_plano.muralha{
+                            xx.abs()<=alcance&&yy.abs()<=alcance
+                        }else{
+                            xx*xx+yy*yy<=alcance*alcance
+                        };
+                        if dentro {
+                            let (lx,lz)=(xx*fsx,yy*fsz);
+                            let wx=plano.cx+fcos*lx-fsin*lz;
+                            let wz=plano.cz+fsin*lx+fcos*lz;
+                            if agua_natural_mundo(&sitio,wx,wz){
                                 pontos_rio+=1;
                             }
                         }
-                        xx+=passo;
+                        xx+=8.0;
                     }
-                    yy+=passo;
+                    yy+=8.0;
                 }
                 let rio_natural=pontos_rio>=3;
                 let corregos = if rio_natural {
@@ -4800,10 +5561,11 @@ fn executar() -> Result<(), String> {
                 let ctx = Contexto {
                     estilo: op.estilo.clone(),
                     sitio: Some(sitio),
-                    perfil: Perfil::por_tipo(plano.tipo),
+                    perfil: perfil_plano,
                     corregos,
                     distancia_agua_m: plano.distancia_agua_m,
                     rio_natural,
+                    forma: forma_ctx,
                 };
                 // Entropia por assentamento: semente derivada da semente
                 // do mundo e do indice. A capital usa a semente pura.
@@ -4825,12 +5587,12 @@ fn executar() -> Result<(), String> {
             // por ligacao nos dois LODs, zonas de limpeza somadas.
             {
                 let (grupos,zonas)=desenhar_rede(&info,&amostra,&planos,
-                    &mut caminhos_rede,0);
+                    &mut caminhos_rede,0,op.semente);
                 zonas_globais.extend(zonas);
                 for (grupo,malha) in &grupos { mesh.anexar(malha,grupo); }
                 let mut copia=caminhos_rede.clone();
                 for c in &mut copia { c.pontes.clear(); }
-                let (grupos1,_)=desenhar_rede(&info,&amostra,&planos,&mut copia,1);
+                let (grupos1,_)=desenhar_rede(&info,&amostra,&planos,&mut copia,1,op.semente);
                 for (grupo,malha) in &grupos1 { mesh_lod1.anexar(malha,grupo); }
                 eprintln!("rede geometria: {} grupos, {} pontes estruturais, {} zonas de limpeza",
                     grupos.len(),
@@ -4874,6 +5636,7 @@ fn executar() -> Result<(), String> {
                 corregos: Vec::new(),
                 distancia_agua_m: f32::INFINITY,
                 rio_natural: false,
+                forma: (1.0, 1.0, 0.0, 1.0),
             };
             let principal = gerar_assentamento(0, &plano, &ctx, op.semente,
                                                &mut registros);
@@ -4926,16 +5689,42 @@ fn executar() -> Result<(), String> {
         .map_err(|e| format!("nao consegui gravar a validacao: {e}"))?;
     let instancias: Vec<String> = mesh.instancias.iter()
         .map(|(k, v)| format!("\"{k}\":{v}")).collect();
-    let assentamentos: Vec<String> = resumos.iter().map(|r| format!(
-        "{{\"nome\":\"{}\",\"tipo\":\"{}\",\"terreno\":\"{}\",\"centro_mundo_x\":{:.3},\"centro_mundo_z\":{:.3},\"cota_base_m\":{:.3},\"raio_m\":{:.3},\"objetos\":{},\"casas\":{},\"distancia_agua_m\":{},\"corrego_m\":{:.1},\"corrego_ligado\":{},\"rio_natural\":{},\"grade_agua_muralha\":{},\"margem_casa_borda_m\":{:.1},\"depth\":{},\"pai\":{}}}",
+    let numero_ou_nulo=|v:Option<f32>| v.map(|v|format!("{v:.2}"))
+        .unwrap_or_else(||"null".to_string());
+    let assentamentos: Vec<String> = resumos.iter().map(|r| {
+        let travessias:Vec<String>=r.travessias.iter().map(|t|format!(
+            "{{\"lado\":\"{}\",\"centro_m\":{:.1},\"largura_m\":{:.1},\"natural\":{}}}",
+            t.nome_lado(),t.centro,t.largura,t.natural)).collect();
+        format!(
+        "{{\"nome\":\"{}\",\"tipo\":\"{}\",\"terreno\":\"{}\",\"centro_mundo_x\":{:.3},\"centro_mundo_z\":{:.3},\"cota_base_m\":{:.3},\"raio_m\":{:.3},\"objetos\":{},\"casas\":{},\"distancia_agua_m\":{},\"corrego_m\":{:.1},\"corrego_ligado\":{},\"rio_natural\":{},\"canal_ativo\":{},\"grade_agua_muralha\":{},\"grades_agua_muralha\":{},\"travessias_agua_muralha\":[{}],\"pontes_rua\":{},\"lotes_rejeitados_margem\":{},\"faixa_protecao_margem_m\":{:.1},\"construcoes_na_faixa_margem\":{},\"menor_distancia_margem_m\":{},\"menor_margem_casa_borda_m\":{},\"margem_casa_borda_m\":{:.1},\"depth\":{},\"pai\":{}}}",
         escapar_json(&r.nome), r.tipo, r.terreno, r.cx, r.cz, r.cota,
         r.raio, r.objetos, r.casas,
         if r.distancia_agua_m.is_finite() {
             format!("{:.1}", r.distancia_agua_m)
         } else { "null".to_string() },
-        r.corrego_m, r.corrego_ligado, r.rio_natural,
-        r.grade_agua_muralha, r.margem_casa_borda_m, r.depth,
-        r.pai.map(|v|v.to_string()).unwrap_or_else(||"null".to_string()))).collect();
+        r.corrego_m, r.corrego_ligado, r.rio_natural, r.canal_ativo,
+        r.grade_agua_muralha, r.grades_agua_muralha,
+        travessias.join(","), r.pontes_rua, r.lotes_rejeitados_margem,
+        FAIXA_PROTECAO_MARGEM_M, r.construcoes_na_faixa_margem,
+        numero_ou_nulo(r.menor_distancia_margem_m),
+        numero_ou_nulo(r.menor_margem_casa_borda_m),
+        r.margem_casa_borda_m, r.depth,
+        r.pai.map(|v|v.to_string()).unwrap_or_else(||"null".to_string()))
+    }).collect();
+    let auditoria_disposicao=format!(
+        ",\"auditoria_disposicao\":{{\"faixa_protecao_margem_m\":{:.1},\"construcoes_na_faixa_margem\":{},\"menor_distancia_margem_m\":{},\"menor_margem_casa_borda_m\":{},\"lotes_rejeitados_margem\":{},\"grades_agua_muralha\":{},\"travessias_agua_muralha\":{},\"pontes_rua\":{}}}",
+        FAIXA_PROTECAO_MARGEM_M,
+        resumos.iter().map(|r|r.construcoes_na_faixa_margem).sum::<usize>(),
+        numero_ou_nulo(resumos.iter()
+            .filter_map(|r|r.menor_distancia_margem_m)
+            .fold(None,|a:Option<f32>,v|Some(a.map_or(v,|a|a.min(v))))),
+        numero_ou_nulo(resumos.iter()
+            .filter_map(|r|r.menor_margem_casa_borda_m)
+            .fold(None,|a:Option<f32>,v|Some(a.map_or(v,|a|a.min(v))))),
+        rejeitados_margem,
+        resumos.iter().map(|r|r.grades_agua_muralha).sum::<usize>(),
+        resumos.iter().map(|r|r.travessias.len()).sum::<usize>(),
+        resumos.iter().map(|r|r.pontes_rua).sum::<usize>());
     let caminhos_json: Vec<String> = caminhos_rede.iter().map(|c| {
         let pontos:Vec<String>=c.pontos.iter()
             .map(|p|format!("[{:.1},{:.1}]",p.0,p.1)).collect();
@@ -4981,9 +5770,9 @@ fn executar() -> Result<(), String> {
         "\"auditoria\":{{\"degeneradas\":{},\"normais_para_baixo\":{},\"faces_duplicadas\":{}}},",
         "\"custo_raster_medio_fortran\":{:.6},\"instancias\":{{{}}},",
         "\"estilo\":\"{}\",\"nucleos_aplicados\":{},\"nucleos_total\":{},\"hardware\":{},\"limites_excedidos\":{{\"objetos\":{},\"vertices\":{},\"triangulos\":{}}},",
-        "\"lotes_rejeitados_terreno\":{},\"quantidade_assentamentos\":{},",
+        "\"lotes_rejeitados_terreno\":{},\"lotes_rejeitados_margem\":{},\"quantidade_assentamentos\":{},",
         "\"escala_humana\":{{\"olho_m\":1.75,\"porta_m\":2.4,\"pe_direito_m\":3.6,\"casa_dois_andares_m\":[8.0,9.4],\"quadra_m\":30.0,\"rua_m\":7.0,\"fator_proporcional\":1.25}},",
-        "\"plataformas\":[{}],\"assentamentos\":[{}]{}{},\"tempo_ms\":{}\n}}\n"),
+        "\"plataformas\":[{}],\"assentamentos\":[{}]{}{}{},\"tempo_ms\":{}\n}}\n"),
         op.semente, versao, hash_dados, hash_mesh(&mesh),
         deterministico,
         total_objetos, total_casas, unicas, total_vaos, registros.vaos.len(),
@@ -4997,7 +5786,7 @@ fn executar() -> Result<(), String> {
         total_objetos > hw.max_objetos,
         mesh.v.len() > hw.max_vertices,
         mesh.t.len() > hw.max_triangulos,
-        rejeitados, resumos.len(), plataformas.join(","), assentamentos.join(","), rede_json, sitio_json,
+        rejeitados, rejeitados_margem, resumos.len(), plataformas.join(","), assentamentos.join(","), auditoria_disposicao, rede_json, sitio_json,
         inicio.elapsed().as_millis());
     if total_objetos > hw.max_objetos
         || mesh.v.len() > hw.max_vertices
@@ -5176,5 +5965,88 @@ mod testes {
             distancia_agua_m: 0.0, depth: -1, pai: None,
         };
         assert_eq!(forma_assentamento(&plano, 7, 0), (1.32, 0.80, 0.5, 1.0));
+    }
+    #[test]
+    fn travessia_agrupa_agua_da_muralha() {
+        // Molhado de -20 a 10 com falha seca curta, seco depois e
+        // respingo isolado que nao vira abertura.
+        let amostras:Vec<(f32,bool)>=(-30..=40).step_by(2)
+            .map(|pos| {
+                let pos=pos as f32;
+                (pos, (-20.0..=10.0).contains(&pos) && pos!=0.0
+                    || pos==40.0)
+            }).collect();
+        let travessias=agrupar_travessias(1,&amostras,2.0);
+        assert_eq!(travessias.len(),1);
+        assert_eq!(travessias[0].lado,1);
+        assert!((travessias[0].centro+5.0).abs()<0.01);
+        assert!((travessias[0].largura-32.0).abs()<0.01);
+        assert!(travessias[0].natural);
+    }
+
+    #[test]
+    fn faixa_de_margem_barra_casa_perto_do_canal() {
+        let ctx=Contexto{
+            estilo:estilo_por_nome("mesopotamico").unwrap(),
+            sitio:None,perfil:Perfil::por_tipo("capital"),
+            corregos:Vec::new(),distancia_agua_m:f32::INFINITY,
+            rio_natural:false,forma:(1.0,1.0,0.0,1.0)};
+        let canal_z=ctx.perfil.canal_curva(0.0,7);
+        // Pegada encostada na margem do canal e pegada a 30 m da
+        // margem: a primeira fura a faixa de 15 m, a segunda nao.
+        assert!(fura_faixa_margem(&ctx,7,0.0,canal_z+14.0,10.0,10.0));
+        assert!(!fura_faixa_margem(&ctx,7,0.0,canal_z+43.0,10.0,10.0));
+        // Com rio natural o canal some e a mesma pegada nao fura
+        // faixa de canal que nao existe.
+        let ctx_rio=Contexto{rio_natural:true,..Contexto{
+            estilo:estilo_por_nome("mesopotamico").unwrap(),
+            sitio:None,perfil:Perfil::por_tipo("capital"),
+            corregos:Vec::new(),distancia_agua_m:f32::INFINITY,
+            rio_natural:false,forma:(1.0,1.0,0.0,1.0)}};
+        assert!(!ctx_rio.canal_ativo());
+        assert!(!fura_faixa_margem(&ctx_rio,7,0.0,canal_z+14.0,10.0,10.0));
+    }
+
+    #[test]
+    fn limpeza_cobre_canto_de_praca_e_estrutura() {
+        let zonas=zonas_quadrado_limpeza(0.0,0.0,44.0);
+        let cobre=|px:f32,pz:f32| zonas.iter().any(|z| match *z {
+            ZonaLimpeza::Segmento{x0,z0,x1,z1,largura} =>
+                distancia_segmento_caixa((x0,z0),(x1,z1),px,pz,0.0,0.0)
+                    <=largura/2.0,
+            ZonaLimpeza::Circulo{..}=>false,
+        });
+        assert!(cobre(-44.0,-44.0));
+        assert!(cobre(44.0,44.0));
+        assert!(cobre(0.0,0.0));
+        // Raio da estrutura alcanca o canto da pegada.
+        let raio=raio_limpeza_objeto(29.0,27.0);
+        assert!(raio>=(14.5f32.powi(2)+13.5f32.powi(2)).sqrt());
+    }
+
+    #[test]
+    fn colisao_conta_casa_contra_muro_e_ponte() {
+        let objeto=|tipo:&'static str,x:f32,z:f32,w:f32,d:f32| Objeto{
+            tipo,x,z,w,d,hash:0,porta:(x,z)};
+        let objs=vec![
+            objeto("casa",0.0,0.0,10.0,10.0),
+            objeto("muro",0.0,6.0,20.0,3.0),
+            objeto("ponte",20.0,0.0,8.0,30.0),
+        ];
+        let (pares,maior)=transposicao(&objs);
+        // Casa-muro e casa-ponte entram; muro-ponte e junta de
+        // infraestrutura e fica fora.
+        assert_eq!(pares,2);
+        assert!(maior>0.0);
+    }
+
+    #[test]
+    fn cidade_em_planicie_nao_gira_muralha() {
+        let plano=Plano{
+            nome:String::new(),tipo:"cidade",terreno:"planicie",
+            cx:0.0,cz:0.0,raio:330.0,orientacao:0.5,
+            distancia_agua_m:0.0,depth:-1,pai:None};
+        assert_eq!(forma_assentamento(&plano,7,1),(1.0,1.0,0.0,1.0));
+        assert!((raio_efetivo("cidade","rio")-330.0*1.32).abs()<0.01);
     }
 }

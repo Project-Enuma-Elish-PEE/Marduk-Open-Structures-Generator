@@ -133,3 +133,28 @@ a conectiva igual a passarela, orcamento de triangulos da fase,
 Java renderizando e amostras olhadas. Quadro 3D andando, clique
 real e andar dentro da casa seguem prova na maquina de Mateus,
 porque esta VM nao tem GPU nem display.
+
+## Disposicao depois da qualidade
+
+Auditoria de disposicao de 2026-12-30, depois da fase de qualidade,
+corrigiu colisao que ignorava muro e ponte, rio natural com canal
+artificial por cima, grade so onde o canal cruzava, construcao
+encostada na margem, avenida sobre a muralha, rua sobre o rio sem
+ponte, conectividade que atravessava muralha fora do portao e
+limpeza de arvore que nao cobria canto de praca nem avenida de
+margem. Medido depois:
+
+- Capital local da semente 7: 455 objetos, 340 casas, 3533 vaos
+  unicos, 511780 triangulos no LOD0 e 184284 no LOD1, maior
+  transposicao 0 m2 entre 103264 pares e 455 de 455 conectados.
+  Faixa de margem de 15 m com 0 construcoes dentro, menor distancia
+  a margem de 17,84 m e menor margem de casa ate a borda de
+  35,07 m.
+- Fixture de mundo da semente 7 com estilo costeiro e nucleos 1/2:
+  1131 objetos, 836 casas, 8582 vaos unicos, 1193988 triangulos no
+  LOD0 e 398416 no LOD1, maior transposicao 0 m2 entre 148862 pares
+  e 1131 de 1131 conectados. Capital e cidade com rio natural
+  dentro da muralha, sem canal nem corrego artificial, 5 grades
+  inferiores, 743 barras e 18 pontes de rua; menor distancia a
+  margem de 18,28 m.
+
