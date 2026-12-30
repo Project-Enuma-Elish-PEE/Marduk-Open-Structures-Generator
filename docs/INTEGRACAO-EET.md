@@ -18,6 +18,7 @@ execucao:
 | `cidade.bin`, `cidade-lod1.bin` | Binario MARDUK03, mesmo conteudo, leitura direta |
 | `manifesto.json` | Semente, hashes, contagens e garantias da geracao |
 | `validacao.csv` | Peso, custo e observados por arquetipo |
+| `limpeza-arvores.csv` | Zonas onde apagar arvore do scatter |
 
 OBJ e o formato de conferencia, abre em qualquer ferramenta. O binario e
 o formato de carga do EET. Os dois carregam a mesma malha, vertice a
@@ -25,15 +26,16 @@ vertice, e o manifesto diz se a geracao foi deterministica.
 
 ## Coordenadas, unidade e origem
 
-- Unidade: metro, em tudo. Casa tem largura de lote, avenida tem 5,5 m,
-  muralha tem 208 m de lado.
+- Unidade: metro, em tudo. Casa tem 9,0 a 10,7 m de largura, quadra
+  tem 30 m, rua tem 7 m e a muralha da capital tem 520 m de lado.
+  Porta de 2,4 m para olho a 1,75 m, escala declarada em
+  `escala_humana` no manifesto.
 - Eixos: x para leste, z para o norte do canal, y para cima. Mao direita
   com y para cima, como o OBJ espera.
 - Sem mundo, `coordenadas` no manifesto e `local`: origem no centro do
-  zigurate, cidade murada entre -104 e 104 m em x e z, terreno gerado de
-  -128 a 128 m, canal em z igual a 72 m, plataforma em y igual a 1 m e
-  agua do canal em y igual a 0,58 m. Quem posiciona soma o deslocamento
-  na origem, sem escala e sem rotacao.
+  zigurate, muralha de 520 m de lado, pegada de raio 400 m e plataforma
+  em y igual a 1 m. Quem posiciona soma o deslocamento na origem, sem
+  escala e sem rotacao.
 - Com `--bin mundo.bin`, `coordenadas` e `mundo_enki` e a malha ja sai
   em coordenadas do mundo Enki: x e z em metros de 0 ao lado do mundo,
   y altura absoluta. O EET detecta `mundo_enki` e usa deslocamento
@@ -44,9 +46,12 @@ vertice, e o manifesto diz se a geracao foi deterministica.
   manifesto. `centro_mundo_x`, `centro_mundo_z` e `cota_base_m` do
   topo do manifesto sao os da capital, como sempre. A plataforma de
   cada assentamento assenta na cota dele, com transicao suave para o
-  terreno real na borda da pegada. Quantidade escala com o lado do
-  mundo com teto por desempenho: 9 na fixture de 4096 m, 25 num mundo
-  de 12000 m, menos em mundo pequeno.
+  terreno real na borda da pegada, com escala e rotacao da forma
+  declaradas em `plataformas`. Quantidade escala com o lado do mundo
+  com teto de 24 por desempenho: 6 na fixture de 4096 m, 19 pelo alvo
+  num mundo de 12000 m, menos em mundo pequeno. Mundo menor que 812 m
+  de lado e recusado com erro limpo, porque a pegada da capital tem
+  raio de 400 m.
 - Frente local de cada objeto e +z antes da rotacao de quartos de volta
   que vira a porta para a rua. Na malha final tudo ja vem no espaco da
   cidade ou do mundo, o EET nao aplica transformacao por objeto.
@@ -79,8 +84,10 @@ rio, mascara fora ou declive forte nao nasce e entra contado em
 - Grupo `o assentamento_<i>_<tipo>` antes das faces de cada
   assentamento, nos dois LODs e na mesma ordem, capital primeiro:
   `o assentamento_0_capital`, `o assentamento_1_cidade` e assim por
-  diante. Quem quer recortar, transmitir ou ligar e desligar por
-  assentamento usa o grupo, ou o raio e o centro do manifesto.
+  diante. Grupo `o caminho_<i>` antes das faces de cada ligacao da
+  rede em raiz, tambem nos dois LODs. Quem quer recortar, transmitir
+  ou ligar e desligar por assentamento usa o grupo, ou o raio e o
+  centro do manifesto.
 - `usemtl` troca de material por nome. O MTL traz `newmtl` e `Kd` com a
   cor base de conferencia. Cor de verdade, textura e luz sao da Ishtar:
   o nome do material e a chave, o Kd e so para abrir o OBJ sem a Ishtar
@@ -103,10 +110,11 @@ fim da lista, nunca no meio, porque o indice vai no binario.
 | 7 | `vao_escuro` | Interior de porta e janela em arco |
 | 8 | `telhado` | Telha de duas e quatro aguas |
 | 9 | `tecido` | Toldo de mercado |
-| 10 | `folha` | Verde plantado |
-| 11 | `areia` | Rua e mancha de chao |
+| 10 | `folha` | Reservado, sem emissao na geometria atual |
+| 11 | `areia` | Mancha de chao |
 | 12 | `grama` | Chao e margem do canal |
-| 13 | `agua` | Agua plana do canal, para a Ishtar animar |
+| 13 | `agua` | Agua plana do canal e do corrego, para a Ishtar animar |
+| 14 | `rua` | Terra batida de rua e caminho |
 
 A Ishtar mapeia nome para textura procedural e shader. O Marduk nao
 emite UV nesta versao: quem precisar de UV gera por projecao no EET ou
@@ -139,12 +147,16 @@ Um objeto JSON por geracao, formato `marduk-estruturas-v1`:
 - `hash_malha`, `deterministico`: prova de que regerar da o mesmo.
 - `objetos`, `casas`, `casas_unicas`: contagem e unicidade.
 - `pares_colisao`, `maior_transposicao_m2`: garantia de transposicao
-  zero, com o numero de pares conferidos.
+  zero, com o numero de pares conferidos. Par com muro ou ponte nao
+  entra na conta, porque os dois nascem encostados na estrutura.
 - `conectados`, `total_conectividade`: BFS de portas alcancadas.
 - `vertices`, `triangulos`, `triangulos_lod1`: tamanho de cada lod.
 - `auditoria`: degeneradas, normais para baixo e faces duplicadas.
 - `custo_raster_medio_fortran`: custo medio da grade do Fortran.
-- `instancias`: contagem por tipo repetido, para instanciamento futuro.
+- `instancias`: contagem logica por tipo repetido, igual nos dois
+  LODs, para instanciamento futuro. Inclui `coluna` e
+  `coluna_com_capitel` separados, ameia, barra de grade de agua,
+  travessa e montante de guarda-corpo.
 - `estilo`, `nucleos_aplicados`, `nucleos_total`: preset usado e
   nucleos da geracao, fracao aplicada sobre o total da maquina.
 - `lotes_rejeitados_terreno`: lotes que nao nasceram por agua, rio,
@@ -154,7 +166,9 @@ Um objeto JSON por geracao, formato `marduk-estruturas-v1`:
   capital primeiro, cada item com `nome`, `tipo` (capital, cidade,
   vila, aldeia ou povoado), `terreno` (planicie, costa, rio, vale ou
   montanha), `centro_mundo_x`, `centro_mundo_z`, `cota_base_m`,
-  `raio_m`, `objetos` e `casas`. Objetos e casas somados da lista
+  `raio_m`, `objetos`, `casas`, `distancia_agua_m`, `corrego_m`,
+  `corrego_ligado`, `rio_natural`, `grade_agua_muralha`,
+  `margem_casa_borda_m`, `depth` e `pai` da rede em raiz. Objetos e casas somados da lista
   batem com os totais do topo. Sem mundo a lista tem a cidade local
   so, no centro 0,0. Forma segue o terreno: costa, rio e vale alongam
   ao longo da curva de nivel, montanha e compacta e mais alta,
@@ -168,6 +182,16 @@ Um objeto JSON por geracao, formato `marduk-estruturas-v1`:
   nao perder exatidao acima do i64, `mundo_grade`, `mundo_m` e
   `mar_m` do cabecalho. O EET le esse texto hex e tambem numero
   decimal de manifesto antigo.
+- `escala_humana`: olho, porta, pe direito, casa de dois andares,
+  quadra, rua e fator proporcional.
+- `plataformas`: por assentamento, centro, cota, raio interno, raios
+  de transicao, `escala_x`, `escala_z`, `rotacao_rad` e
+  `escala_altura` da forma, para o amostrador aplicar a mesma elipse
+  girada da malha.
+- `rede_caminhos` e `caminhos`: ligacoes em raiz com depth e pai,
+  extras de vila, pontes estruturais dimensionadas com vao, largura,
+  altura de viga, pilastras, espacamento, largura de pilastra e
+  guarda-corpo, zonas de limpeza de arvores e `todos_ligados`.
 - `tempo_ms`: tempo da geracao completa, com os dois lods e a prova de
   determinismo.
 
@@ -188,10 +212,12 @@ e decisao do EET, o Marduk so entrega os dois.
 
 ## O que ainda nao e contrato
 
-- Ligacao do canal interno com o rio ou o mar do Enki: capital e cidade
-  assentam na cota base e o canal continua interno, sem foz cavada no
-  terreno. Estrada entre assentamentos tambem nao existe ainda: cada
-  um nasce no sitio dele, sem caminho ligando um ao outro.
+- Corte e aterro de estrada: o corrego liga o canal interno a agua e
+  a rede em raiz liga os assentamentos com caminho e ponte procedural
+  dimensionada por formula declarada, mas caminho e fita sobre o
+  terreno amostrado, sem terraplenagem nem norma de engenharia. Foz
+  cavada no terreno do Enki tambem nao existe, o corrego assenta sobre
+  a plataforma e a transicao dela.
 - Bioma por lote alem de temperatura e umidade na nota do sitio: estilo
   e escolha de quem gera, nao derivado automatico do bioma ainda.
 - UV e textura: material por nome, sem UV.

@@ -76,7 +76,7 @@ ameia, vao em arco, abobada, escadaria, cupula e ponte. LOD1 reduz
 segmento de curva e troca ameia por parapeito continuo, sem pop.
 
 Familias: casa entropica com telhado plano ameado, duas aguas ou quatro
-aguas, faixa azul, anexo abobadado e coluna eventual; mercado abobadado
+aguas, faixa azul, anexo com prisma de telhado e coluna eventual; mercado abobadado
 com colunas; palacio com cupula; zigurate como piramide quadrilatera de
 andares recuados com escadaria centralizada nos quatro lados e santuario
 com cupula; torre cilindrica com cone; muralha com portao em arco e
@@ -95,22 +95,28 @@ proporcional unico de 1,25: pegada, quadra, rua, praca, casa,
 mercado, templo, muralha e zigurate crescem juntos, sem estrutura
 gigante solta nem cidade so para o lado.
 
-- 556 objetos, 427 casas e 427 hashes de casa unicos: nenhuma casa
+- 478 objetos, 361 casas e 361 hashes de casa unicos: nenhuma casa
   repetida, a entropia e por objeto.
-- 152076 pares de colisao conferidos, maior transposicao 0 m2.
-- Conectividade por BFS no grafo de avenidas, passeio do cais, pontes e
-  portas: 556 de 556 conectados. Canal so atravessa onde tem ponte.
-- 362637 vertices, 190815 triangulos no LOD0 e 130943 no LOD1.
+- 112101 pares de colisao conferidos, maior transposicao 0 m2. Par
+  com muro ou ponte nao entra nessa conta, porque os dois nascem
+  encostados na estrutura de proposito.
+- Conectividade por BFS no grafo de ruas, passeio do cais, pontes e
+  portas: 478 de 478 conectados. Canal so atravessa onde tem ponte.
+- 335345 vertices, 175837 triangulos no LOD0 e 121109 no LOD1.
 - Geracao completa com LOD0, LOD1 e prova de determinismo: cerca de
-  0,8 s em 1 nucleo. Hash de malha igual nas duas geracoes.
+  0,25 s no manifesto, em 1 nucleo. Hash de malha igual nas duas
+  geracoes.
 - Auditoria da malha no manifesto: 0 degeneradas, 0 faces duplicadas.
-- Instancias contadas: 5996 ameias, 3737 vaos em arco, 694 colunas com
-  capitel, 93 abobadas, 4 escadarias, 2 cupulas e 3 pontes em arco.
-- Custo raster medio do Fortran: 1,482656.
+- Instancias logicas contadas, iguais nos dois LODs: 5404 ameias,
+  3199 vaos em arco, 632 colunas, 549 colunas com capitel, 83
+  abobadas, 4 escadarias, 2 cupulas, 3 pontes em arco, 34 barras de
+  grade de agua, 36 travessas e 84 montantes de guarda-corpo.
+- Custo raster medio do Fortran: 1,473911.
 
 Pegada por tipo, raio em metros: capital 400, cidade 330, vila 230,
-aldeia 170 e povoado 130. Casa de 9 a 12,4 m de largura, mercado de
-13,6 a 14,6 m, palacio de 25 a 29 m, zigurate de base 44 a 50 m,
+aldeia 170 e povoado 130. Casa de 9,0 a 10,7 m de largura e 8,6 a 10,4 m de
+profundidade, mercado de 10,2 a 11,0 m, os dois cabendo na metade
+util da quadra sem invadir a rua de 7 m, palacio de 25 a 29 m, zigurate de base 44 a 50 m,
 muralha de 10,8 m de altura e torre de 18 a 26 m. A quantidade de assentamentos por mundo
 caiu junto para o desempenho nao explodir: mundo de 12000 m tem 19
 assentamentos maiores em vez de 25 pequenininhos, teto de 24.
@@ -120,13 +126,15 @@ Assentamentos no mundo fixture de `validar.sh`, grade 513, lado
 
 - 6 assentamentos espalhados pelo mundo: 1 capital, 1 cidade, 1 vila,
   2 aldeias e 1 povoado. Capital em 2480,3192, cota base 24,3 m,
-  449 objetos e 343 casas so nela.
-- Somados: 1325 objetos, 999 casas unicas, transposicao 0,
-  conectados 1325 de 1325, 333270 triangulos no LOD0 e 262974 no
-  LOD1, cerca de 1,6 s de geracao.
+  363 objetos e 272 casas so nela.
+- Somados: 1069 objetos, 790 casas unicas, transposicao 0,
+  conectados 1069 de 1069, 298260 triangulos no LOD0 e 226656 no
+  LOD1, cerca de 0,5 s no manifesto, com 5 ligacoes em raiz, 1 ponte
+  estrutural e 1640 zonas de limpeza de arvores.
 - OBJ em coordenadas do mundo, um grupo `o assentamento_<i>_<tipo>`
-  por assentamento nos dois LODs, capital primeiro.
-- Centro manual da capital em cima do rio da fixture, 2500,2048: 158
+  por assentamento e um grupo `o caminho_<i>` por ligacao, nos dois
+  LODs, capital primeiro.
+- Centro manual da capital em cima do rio da fixture, 2500,2048: 221
   lotes rejeitados pelo terreno, contados no manifesto, os outros
   assentamentos seguem espalhados e as garantias ficam de pe.
 - Mundo de grade 8100 entra amostrado por seek de linha, sem carregar
@@ -176,7 +184,9 @@ todos ou um numero e reexecuta sob `taskset` com `OMP_NUM_THREADS`,
 `--saida` escolhe a pasta e `--dados` a tabela de pesos.
 
 `run.sh` procura cargo no PATH ou no rustup, Java 17 ou maior para a
-interface e gfortran no ambiente, no PATH ou na toolchain portatil
+interface no JAVA_HOME, no ENUMA_JDK, no PATH ou no JDK compartilhado
+em `~/.cache/enuma-elish/jdk-env`, e gfortran no ambiente, no PATH ou
+na toolchain portatil
 compartilhada com Ishtar e EET em `~/.cache/enuma-elish/toolchain`. Se
 faltar gfortran, baixa a toolchain portatil para a pasta do usuario, sem
 sudo, uma vez so.
@@ -207,6 +217,13 @@ versionamento:
   `mundo_grade`, `mundo_m` e `mar_m`. Sem mundo, `coordenadas` e
   `local` e a lista tem a cidade local so.
 - `validacao.csv`: peso, custo e observados por arquetipo.
+- `limpeza-arvores.csv`: circulos e segmentos onde rua, estrutura,
+  praca, canal, muralha e caminho mandam apagar arvore do scatter.
+- No manifesto tambem vao `escala_humana`, `plataformas` com centro,
+  cota, raios de transicao, escala e rotacao da forma, `rede_caminhos`,
+  `caminhos` com depth, pai e pontes dimensionadas, e por
+  assentamento distancia da agua, corrego, grade de agua, margem da
+  borda, depth e pai.
 
 Formato, coordenadas, materiais e LOD estao contratados em
 `docs/INTEGRACAO-EET.md`. O desenho interno, arquetipos, peso inteiro,
@@ -218,10 +235,12 @@ RNG por objeto e conectividade, esta em `docs/DESENHO.md`.
   um retalho fino ao redor de cada centro. Detalhe menor que a celula
   amostrada nao entra na nota do sitio, entra na rejeicao de lote.
 - Cada assentamento assenta numa plataforma na cota base dele, com
-  transicao suave para o terreno real na borda da pegada. Nao e terraco
-  acompanhando cada curva do terreno, o canal interno de capital e
-  cidade nao se liga sozinho ao rio do Enki e ainda nao ha estrada
-  ligando um assentamento ao outro.
+  transicao suave para o terreno real na borda da pegada, declarada no
+  manifesto com escala e rotacao da forma. Nao e terraco acompanhando
+  cada curva do terreno. O corrego liga o canal interno a agua e a
+  rede em raiz liga os assentamentos com caminho e ponte procedural,
+  mas caminho e fita sobre o terreno amostrado, sem corte e aterro de
+  estrada de verdade.
 - Grade de avenidas regular, sem tensor field, Voronoi ou subdivisao
   formal de quarteirao. Rua tem fita na malha e grafo seguindo ponte e
   cais.
@@ -263,7 +282,7 @@ verde claro piscando de longe.
 ## Disposicao, rede em raiz e pontes
 
 Casa nao nasce colada na borda: o centro do lote fica a pelo menos
-42 m da muralha, ou do raio de recorte em assentamento sem muralha.
+40 m da muralha, ou do raio de recorte em assentamento sem muralha.
 A faixa da borda vira quintal, horta e caminho de ronda. Onde o canal
 atravessa a muralha, a base ganha grade de agua com soleira submersa,
 17 barras verticais, tres travessas e marcos laterais.

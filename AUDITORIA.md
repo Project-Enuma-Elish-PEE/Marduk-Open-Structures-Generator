@@ -1,5 +1,13 @@
 # Auditoria visual do gerador de estruturas
 
+Registro historico de 2026-12-29, com os numeros daquela data. Em
+2026-12-30 uma auditoria de codigo corrigiu lote invadindo a rua,
+forma da capital na prova de determinismo e nas plataformas, pesos
+fracionarios aceitos em silencio, instancias contadas so no LOD
+principal, legenda do mapa cobrindo assentamento e escrita lenta do
+OBJ, com amostras e numeros novos no README. O relato abaixo fica
+como estava.
+
 Pedido de Mateus em 2026-12-29: rasterizar a imagem toda cacando
 inconsistencia, sem ele listar uma por uma. Metodo: preview Java ganhou
 azimute, centro, zoom e modo costas, que pinta de magenta face com normal

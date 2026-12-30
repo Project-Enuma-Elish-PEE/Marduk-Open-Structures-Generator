@@ -20,7 +20,11 @@ casa,620,70,110,10
 mercado,90,260,150,45
 ```
 
-Peso e inteiro, nunca ponto flutuante. Selecao ponderada com inteiro e
+Peso e inteiro, nunca ponto flutuante. A leitura e estrita nos dois
+lados, motor e editor Java: peso fracionario, negativo, acima de
+1000000, arquetipo desconhecido ou duplicado e versao ou cabecalho
+duplicado sao erro limpo com numero da linha, nunca zero silencioso.
+Tabela parcial vale, arquetipo ausente pesa zero. Selecao ponderada com inteiro e
 exata em qualquer maquina: soma os pesos da zona, sorteia um inteiro no
 intervalo e anda no array ordenado. Nada de erro de arredondamento
 mudando a cidade entre o servidor e o cliente, e nada de ordem de
@@ -49,8 +53,8 @@ misturada com o id do objeto. Consequencias diretas:
   entropia da casa.
 
 Unicidade e conferida, nao esperada: cada casa emite um hash da sua
-forma e o manifesto conta casas e casas unicas. Na semente 7 sao 148 e
-148. Se uma gramatica nova comecar a repetir casa, o numero cai e a
+forma e o manifesto conta casas e casas unicas. Na semente 7 sao 361 e
+361. Se uma gramatica nova comecar a repetir casa, o numero cai e a
 validacao acusa.
 
 Determinismo e provado a cada execucao: o motor gera a cidade duas vezes
@@ -74,14 +78,17 @@ Regras que a auditoria visual cobrou e o codigo mantem:
   caiu de 534511 para 3108 pixels, resto legitimo de beiral e
   intradorso.
 - Frente local e +z, com rotacao de quartos de volta. Porta, janela e
-  portico nascem virados para a avenida mais proxima, nunca para o
-  vizinho.
+  portico nascem virados para a rua mais proxima, nunca para o
+  vizinho. O centro do lote fica na metade util da quadra de 30 m e
+  casa, mercado e ruina cabem nela sem invadir a rua de 7 m.
 - Nada coplanar: faixa e anel com lado, topo e fundo; rua tem cota
   propria por tipo; praca e adro ficam um palmo acima do chao.
-- Repeticao e contada como instancia no manifesto, ameia, coluna, vao
-  em arco, abobada, escadaria, cupula e ponte, mesmo com a geometria
-  ainda expandida na saida. A contagem e o contrato para o
-  instanciamento futuro no EET.
+- Repeticao e contada como instancia logica no manifesto, ameia,
+  coluna, coluna com capitel, vao em arco, abobada, escadaria, cupula,
+  ponte, barra de grade de agua, travessa e montante de guarda-corpo,
+  igual nos dois LODs mesmo quando o LOD1 simplifica a geometria, e
+  mesmo com a geometria ainda expandida na saida. A contagem e o
+  contrato para o instanciamento futuro no EET.
 
 ## O zigurate
 
@@ -102,22 +109,27 @@ coluna caida deitada e entulho, sem pino dourado.
 ## Colisao: transposicao zero
 
 Cada objeto registra caixa no plano, centro, largura e profundidade ja
-rotacionadas. O motor confere todos os pares e mede a maior area de
-transposicao. A garantia e zero, e o manifesto publica pares conferidos
+rotacionadas. O motor confere os pares entre objetos e mede a maior
+area de transposicao, fora par com muro ou ponte, que nasce encostado
+na estrutura de proposito. A garantia e zero, e o manifesto publica pares conferidos
 e maior transposicao. Lote que invadiria praca, adro, torre, corredor de
 ponte ou canal nem nasce: a exclusao e geometrica, antes da gramatica.
 
 ## Conectividade: ninguem ilhado
 
-A cidade e um grafo: avenidas a cada 24 m, passeio do cais dos dois
-lados do canal, pontes so onde a avenida tem ponte e porta de cada
-objeto. BFS a partir da praca tem que alcancar a porta de todos os
-objetos. O manifesto publica conectados e total; na semente 7, 198 de
-198, e o mesmo nas sementes 1 a 10 e 42.
+A cidade e um grafo: quadras de 30 m com rua de 7 m, passeio do cais
+dos dois lados do canal, pontes so onde a rua tem ponte e porta de
+cada objeto. BFS a partir da praca tem que alcancar a porta de todos
+os objetos. O manifesto publica conectados e total; na semente 7, 478
+de 478, e o mesmo nas sementes 1 a 10 e 42, com transposicao 0 e casa
+unica igual ao total de casas em todas elas.
 
-O canal segue curva de nivel com avenida de margem, porto, cais e comporta nas pontas, declive suave para fora e lote fora da varzea. So atravessa onde tem ponte,
-em x igual a -48, 0 e 48 m. Avenida sem ponte termina no cais. O grafo
-segue a rua de verdade, nao uma grade idealizada por cima dela.
+O canal segue curva de nivel com rua de margem, porto, cais e
+comporta nas pontas, declive suave para fora e lote fora da varzea. So
+atravessa onde tem ponte. Rua sem ponte termina no cais. O grafo segue
+a rua de verdade, nao uma grade idealizada por cima dela. Onde o canal
+atravessa a muralha, a passagem ganha grade de agua com barras,
+travessas e soleira submersa, so quando o perfil tem muralha e canal.
 
 ## Fortran no raster
 
@@ -146,7 +158,10 @@ com desvio moderado, planicie no resto. Mesmo mundo e mesma semente,
 mesmos assentamentos.
 
 Nao e uma cidade so. A quantidade escala com o lado do mundo com teto
-por desempenho, 9 na fixture de 4096 m e 25 num mundo de 12000 m. A
+de 24 por desempenho, 6 na fixture de 4096 m e 19 num mundo de
+12000 m pelo alvo do plano. Mundo menor que 812 m de lado e recusado
+com erro limpo, porque a pegada da capital tem raio de 400 m; para
+cidade sem mundo, a cidade local dispensa o bin. A
 capital fica com o melhor sitio, com limiares de fracao seca descendo
 em degraus de 0,98 a 0,75 e desempate da semente minusculo para nao
 trocar sitio bom por sitio ruim. Os demais se espalham por grade sobre
@@ -158,21 +173,25 @@ para sitio colado na capital. Conflito de margem ou espacamento com o
 raio de verdade rebaixa o tipo ate caber, ou descarta o assentamento.
 `--centro x,z` forca o centro da capital e os demais seguem pelo mundo.
 
-Perfil por tipo: capital com raio de 160 m, cidade 128 m, vila 80 m,
-aldeia 56 m e povoado 40 m. Capital e cidade tem muralha, canal,
+Perfil por tipo, raio de pegada em metros: capital 400, cidade 330,
+vila 230, aldeia 170 e povoado 130. Capital e cidade tem muralha, canal,
 zigurate, palacio e torres, cidade com densidade de lote menor. Vila
 guarda o zigurate sem muralha nem canal. Aldeia e povoado sao recorte
 circular menor, pracinha no centro, sem monumental, casa tamanho real
 e densidade propria. Forma segue o terreno: costa, rio e vale alongam
 ao longo da curva de nivel, perpendicular ao gradiente da altura;
 montanha e compacta e mais alta; planicie e redonda com rotacao da
-semente. Capital fica redonda e sem rotacao, como sempre. Entropia e
+semente. A forma vale para a capital tambem, e a prova de
+determinismo interna regenera a capital com a forma dela, nao com
+identidade. A plataforma no manifesto declara escala e rotacao da
+forma para o amostrador aplicar a mesma elipse girada. Entropia e
 por assentamento, semente derivada da semente do mundo e do indice, e
 os hashes de casa sao compartilhados entre assentamentos: nenhuma casa
 igual no mundo inteiro.
 
-Escolhido cada centro, um retalho fino de 384 m ao redor dele e lido
-por seek de segmento de linha, com passo de pelo menos 1,5 m. A cota
+Escolhido cada centro, um retalho fino ao redor dele e lido por seek
+de segmento de linha, com janela cobrindo a pegada inteira do
+assentamento e passo de pelo menos 1,5 m. A cota
 base e a mediana do terreno seco dentro do raio, nunca abaixo do mar
 mais 1,2 m. A plataforma fica na cota e transiciona suave para o
 terreno real na borda da pegada, quad sob a agua do Enki vira agua. A
@@ -185,10 +204,10 @@ Desempenho manda no desenho: capital e cidade geram LOD0 e LOD1, vila,
 aldeia e povoado geram so a malha LOD1 e repetem nos dois arquivos. A
 prova de determinismo interna regenera so a capital e compara o hash;
 o `validar.sh` ainda compara o hash da malha inteira entre execucoes.
-Na fixture de 4096 m sao 9 assentamentos, 478 objetos, 362 casas
-unicas, 143495 triangulos no LOD0 e 105224 no LOD1, cerca de 0,64 s.
-Num mundo sintetico de 12000 m sao 25 assentamentos e 298153
-triangulos em cerca de 1,65 s.
+Na fixture de 4096 m, semente 7 e estilo costeiro, sao 6
+assentamentos, 1069 objetos, 790 casas unicas, transposicao 0,
+conectados 1069 de 1069, 298260 triangulos no LOD0 e 226656 no LOD1,
+cerca de 0,5 s no manifesto.
 
 ## Estilo e nucleos
 
@@ -201,8 +220,10 @@ muda, a Ishtar mapeia igual. O mesopotamico mantem o sorteio historico,
 entao a cidade local da semente 7 nao mudou com a chegada dos estilos.
 
 `--nucleos` aceita fracao do total, todos ou numero direto. Com a opcao
-dada, o processo se reexecuta sob `taskset` com guarda no ambiente para
-nao reexecutar em loop, `OMP_NUM_THREADS` acompanha para o Fortran e os
+dada, o processo prova o `taskset` antes e so se reexecuta sob ele se
+a prova passar, com guarda no ambiente para nao reexecutar em loop;
+se a afinidade da maquina nao deixar, avisa e segue so com
+`OMP_NUM_THREADS`, que acompanha para o Fortran. Os
 numeros originais viajam no ambiente, porque depois do corte de
 afinidade a maquina parece menor. O manifesto registra aplicados e
 total. A geracao em si continua deterministica com qualquer numero de
@@ -213,8 +234,31 @@ nucleos: RNG por objeto nao depende de ordem nem de paralelismo.
 LOD0 e o assentamento cheio. LOD1 e o mesmo assentamento, mesma
 semente, mesmos objetos e mesma conectividade, com menos segmentos nas
 curvas, cupula com menos aneis e ameia trocada por parapeito continuo
-para nao sumir em pop. Na cidade local da semente 7: 63686 triangulos
-no LOD0, 41582 no LOD1. Com mundo, capital e cidade tem os dois LODs
+para nao sumir em pop. Na cidade local da semente 7: 175837
+triangulos no LOD0, 121109 no LOD1. Com mundo, capital e cidade tem os dois LODs
 de verdade e os assentamentos menores repetem a malha LOD1 nos dois
 arquivos. LOD nao e outro assentamento, e a mesma forma com menos
 detalhe, gerada pela mesma gramatica com o parametro de lod.
+
+## Rede em raiz, corrego e limpeza de arvores
+
+Entre assentamentos, a rede e em raiz: capital em depth 0, todo o
+resto comeca em depth -1 e so quem esta em depth -1 pode ser alvo da
+proxima ligacao. Cada rodada roda Dijkstra multissource a partir da
+rede pronta sobre grade pre-amostrada do mundo, com custo de agua,
+declive e pegada alheia, entao o ramal novo nasce do tronco mais
+barato e compartilha raiz. Quem ja esta sobre o tronco liga direto.
+Ponte de caminho sobre agua e procedural e dimensionada pelo vao:
+nenhum vao parcial passa de 18 m, pilastra, viga, largura e
+guarda-corpo de 1,1 m saem de formula declarada no manifesto, nao de
+norma de engenharia.
+
+Capital e cidade ligam o canal interno a agua por corrego achado com
+Dijkstra na grade amostrada, sem atravessar a propria pegada; rio
+natural dentro do assentamento dispensa o corrego. Casa nao nasce
+colada na borda: centro do lote a pelo menos 40 m da muralha ou do
+raio de recorte, margem declarada por assentamento no manifesto.
+
+Rua, estrutura, praca, canal, muralha e caminho geram zonas em
+`limpeza-arvores.csv`, circulos e segmentos com largura em coordenadas
+do mundo, para quem mostra apagar arvore do scatter dentro delas.
