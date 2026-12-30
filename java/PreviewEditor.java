@@ -48,10 +48,15 @@ public class PreviewEditor {
                     atual = p[1];
                 } else if (p.length == 4 && p[0].equals("Kd") && atual != null) {
                     try {
+                        float r = Float.parseFloat(p[1]);
+                        float g = Float.parseFloat(p[2]);
+                        float b = Float.parseFloat(p[3]);
+                        if (!Float.isFinite(r) || !Float.isFinite(g)
+                                || !Float.isFinite(b)) {
+                            throw new NumberFormatException("Kd nao finito");
+                        }
                         mats.put(atual, new Color(
-                                limitar(Float.parseFloat(p[1])),
-                                limitar(Float.parseFloat(p[2])),
-                                limitar(Float.parseFloat(p[3]))));
+                                limitar(r), limitar(g), limitar(b)));
                     } catch (NumberFormatException ex) {
                         throw new IOException(mtl + " linha " + numero
                                 + ": Kd invalido", ex);
@@ -72,10 +77,17 @@ public class PreviewEditor {
                 String[] p = texto.split("\\s+");
                 try {
                     if (p.length >= 4 && p[0].equals("v")) {
-                        novosVertices.add(new double[]{
+                        double[] vertice = {
                                 Double.parseDouble(p[1]),
                                 Double.parseDouble(p[2]),
-                                Double.parseDouble(p[3])});
+                                Double.parseDouble(p[3])};
+                        if (!Double.isFinite(vertice[0])
+                                || !Double.isFinite(vertice[1])
+                                || !Double.isFinite(vertice[2])) {
+                            throw new IllegalArgumentException(
+                                    "vertice nao finito");
+                        }
+                        novosVertices.add(vertice);
                     } else if (p.length == 2 && p[0].equals("usemtl")) {
                         cor = mats.getOrDefault(p[1], Color.GRAY);
                     } else if (p.length >= 4 && p[0].equals("f")) {
@@ -234,20 +246,32 @@ public class PreviewEditor {
     }
 
     // ---------- pesos ----------
-    /** Erro de validacao dos pesos, ou null se a tabela esta sã. */
+    static final String[] ARQUETIPOS = {"casa", "mercado", "palacio",
+            "templo", "torre", "muro", "ponte", "ruina"};
+
+    /** Erro de validacao dos pesos, ou null se a tabela esta sa.
+     * Mesma regra do motor Rust: peso inteiro sem sinal ate
+     * 1000000, arquetipo conhecido sem duplicar, versao e
+     * cabecalho uma vez so. Antes o editor aceitava peso
+     * fracionario e NaN que o motor lia como zero silencioso. */
     static String validarPesos(String texto) {
         boolean temVersao = false, temCabecalho = false;
+        Set<String> vistos = new HashSet<>();
         int linhasDados = 0;
         String[] linhas = texto.split("\n");
         for (int i = 0; i < linhas.length; i++) {
             String linha = linhas[i].trim();
             if (linha.isEmpty()) continue;
             if (linha.startsWith("versao,")) {
+                if (temVersao) return "linha " + (i + 1) + ": versao duplicada";
                 if (!linha.matches("versao,\\d+")) {
                     return "linha " + (i + 1) + ": versao tem que ser numero inteiro";
                 }
                 temVersao = true;
             } else if (linha.startsWith("arquetipo,")) {
+                if (temCabecalho) {
+                    return "linha " + (i + 1) + ": cabecalho duplicado";
+                }
                 temCabecalho = true;
             } else {
                 String[] p = linha.split(",");
@@ -255,13 +279,26 @@ public class PreviewEditor {
                     return "linha " + (i + 1)
                             + ": esperado arquetipo,peso_base,peso_centro,peso_margem,custo";
                 }
+                String nome = p[0].trim();
+                if (!Arrays.asList(ARQUETIPOS).contains(nome)) {
+                    return "linha " + (i + 1) + ": arquetipo desconhecido: " + nome;
+                }
+                if (!vistos.add(nome)) {
+                    return "linha " + (i + 1) + ": arquetipo duplicado: " + nome;
+                }
                 for (int k = 1; k < 5; k++) {
+                    String valor = p[k].trim();
+                    if (!valor.matches("\\d+")) {
+                        return "linha " + (i + 1)
+                                + ": peso tem que ser inteiro sem sinal: " + valor;
+                    }
                     try {
-                        if (Double.parseDouble(p[k].trim()) < 0) {
-                            return "linha " + (i + 1) + ": peso negativo";
+                        if (Long.parseLong(valor) > 1000000L) {
+                            return "linha " + (i + 1)
+                                    + ": peso acima de 1000000: " + valor;
                         }
                     } catch (NumberFormatException ex) {
-                        return "linha " + (i + 1) + ": valor nao numerico " + p[k];
+                        return "linha " + (i + 1) + ": peso grande demais: " + valor;
                     }
                 }
                 linhasDados++;
@@ -280,7 +317,11 @@ public class PreviewEditor {
         Matcher mt = Pattern.compile("versao,(\\d+)").matcher(texto);
         String gravado = texto;
         if (mt.find()) {
-            gravado = mt.replaceFirst("versao," + (Integer.parseInt(mt.group(1)) + 1));
+            long versao = Long.parseLong(mt.group(1));
+            if (versao >= Integer.MAX_VALUE) {
+                throw new IOException("pesos invalidos: versao grande demais");
+            }
+            gravado = mt.replaceFirst("versao," + (versao + 1));
         }
         if (arquivo.getParent() != null) Files.createDirectories(arquivo.getParent());
         Files.writeString(arquivo, gravado);

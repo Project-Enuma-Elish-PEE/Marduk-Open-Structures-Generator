@@ -70,6 +70,11 @@ public class Marduk {
             m.grade = n;
             m.mundoM = bb.getFloat(28);
             m.marM = bb.getFloat(32);
+            if (!Double.isFinite(m.mundoM) || m.mundoM <= 0
+                    || !Double.isFinite(m.marM)) {
+                throw new IOException(
+                        "cabecalho do mundo com lado ou mar nao finito");
+            }
             // Amostra de no maximo 640 por lado, seek por linha amostrada:
             // grade 8100 nao carrega o arquivo de 1,5 GB na memoria.
             int passo = Math.max(1, (n + 639) / 640);
@@ -245,14 +250,15 @@ public class Marduk {
                 }
             }
         }
-        desenharLegendaMapa(g, m, lado,
-                assentamentos != null && !assentamentos.isEmpty());
+        desenharLegendaMapa(g, m, lado, assentamentos);
         g.dispose();
         return img;
     }
 
     static void desenharLegendaMapa(Graphics2D g, Mundo m, int lado,
-                                    boolean temAssentamentos) {
+                                    List<AssentamentoMapa> assentamentos) {
+        boolean temAssentamentos = assentamentos != null
+                && !assentamentos.isEmpty();
         int fonte = Math.max(11, lado / 64);
         g.setFont(new Font(Font.SANS_SERIF, Font.BOLD, fonte));
         // Norte no canto superior direito.
@@ -286,7 +292,31 @@ public class Marduk {
         }
         int alturaLinha = fonte + 9;
         int alturaCaixa = alturaLinha * rotulos.length + 30;
-        int x0 = 12, y0 = lado - alturaCaixa - 12;
+        // Canto mais longe dos assentamentos: legenda fixa no canto
+        // inferior esquerdo cobria nome e circulo de quem nascia
+        // ali. Canto superior direito fica com o norte.
+        int[][] cantos = {{12, lado - alturaCaixa - 12},
+                {lado - larguraCaixa - 12, lado - alturaCaixa - 12},
+                {12, 12}};
+        int x0 = cantos[0][0], y0 = cantos[0][1];
+        double melhorDistancia = -1;
+        double escala = lado / m.mundoM;
+        for (int[] canto : cantos) {
+            double centroX = canto[0] + larguraCaixa / 2.0;
+            double centroY = canto[1] + alturaCaixa / 2.0;
+            double menor = Double.MAX_VALUE;
+            for (AssentamentoMapa a : assentamentos) {
+                double ax = a.x * escala;
+                double ay = lado - a.z * escala;
+                menor = Math.min(menor,
+                        Math.hypot(ax - centroX, ay - centroY));
+            }
+            if (menor > melhorDistancia) {
+                melhorDistancia = menor;
+                x0 = canto[0];
+                y0 = canto[1];
+            }
+        }
         g.setColor(new Color(16, 20, 27, 200));
         g.fillRoundRect(x0, y0, larguraCaixa, alturaCaixa, 10, 10);
         for (int i = 0; i < rotulos.length; i++) {
@@ -1334,16 +1364,25 @@ costas.setOpaque(false);
     }
 
     String resumoManifesto(String texto) {
+        // Tudo lido do texto, sem depender de estado anterior da
+        // interface: o resumo roda fora da EDT antes de aplicar.
         Double quantidade = numeroManifesto(texto, "quantidade_assentamentos");
+        Double ligacoes = numeroManifesto(texto, "ligacoes");
+        Double pontes = numeroManifesto(texto, "pontes_estruturais");
+        Double centroX = numeroManifesto(texto, "centro_mundo_x");
+        Double centroZ = numeroManifesto(texto, "centro_mundo_z");
+        boolean comMundo = "mundo_enki".equals(
+                textoManifesto(texto, "coordenadas"));
         return "assentamentos "
-                + (quantidade == null ? assentamentos.size() : quantidade.intValue())
+                + (quantidade == null ? assentamentosManifesto(texto).size()
+                                       : quantidade.intValue())
                 + ", coordenadas " + textoManifesto(texto, "coordenadas")
                 + ", estilo " + textoManifesto(texto, "estilo")
-                + ", caminhos " + numeroManifesto(texto, "ligacoes")
-                + ", pontes " + numeroManifesto(texto, "pontes_estruturais")
-                + (centroCidadeX == null ? ""
-                   : ", centro " + Math.round(centroCidadeX) + ","
-                     + Math.round(centroCidadeZ));
+                + ", caminhos " + (ligacoes == null ? 0 : ligacoes.intValue())
+                + ", pontes " + (pontes == null ? 0 : pontes.intValue())
+                + (!comMundo || centroX == null || centroZ == null ? ""
+                   : ", centro " + Math.round(centroX) + ","
+                     + Math.round(centroZ));
     }
 
     void agendarRenderIso() {
@@ -1426,7 +1465,7 @@ costas.setOpaque(false);
         Path destino = fc.getSelectedFile().toPath();
         String[] pacote = {"cidade.obj", "cidade.mtl", "cidade.bin",
                 "cidade-lod1.obj", "cidade-lod1.mtl", "cidade-lod1.bin",
-                "manifesto.json", "validacao.csv"};
+                "manifesto.json", "validacao.csv", "limpeza-arvores.csv"};
         boolean sobrescreve = false;
         for (String nome : pacote) {
             if (Files.exists(destino.resolve(nome))) sobrescreve = true;
@@ -1578,11 +1617,25 @@ costas.setOpaque(false);
                 "cidade.obj", "saida").equals(
                 List.of("./run.sh", "--marduk", "cidade.obj")),
                 "mundo vazio devia sair do comando");
-        verificar(PreviewEditor.validarPesos(
-                "versao,1\narquetipo,peso_base,peso_centro,peso_margem,custo\n"
-                + "casa,1,2,3,4\n") == null, "pesos bons rejeitados");
+        String pesosBons = "versao,1\n"
+                + "arquetipo,peso_base,peso_centro,peso_margem,custo\n"
+                + "casa,1,2,3,4\n";
+        verificar(PreviewEditor.validarPesos(pesosBons) == null,
+                "pesos bons rejeitados");
         verificar(PreviewEditor.validarPesos("casa,1,2\n") != null,
                 "pesos ruins aceitos");
+        verificar(PreviewEditor.validarPesos(
+                pesosBons.replace("casa,1", "casa,1.5")) != null,
+                "peso fracionario aceito no editor");
+        verificar(PreviewEditor.validarPesos(
+                pesosBons.replace("casa,1", "casa,NaN")) != null,
+                "peso NaN aceito no editor");
+        verificar(PreviewEditor.validarPesos(
+                pesosBons.replace("casa,1", "castelo,1")) != null,
+                "arquetipo desconhecido aceito no editor");
+        verificar(PreviewEditor.validarPesos(
+                pesosBons + "casa,1,1,1,1\n") != null,
+                "arquetipo duplicado aceito no editor");
         Path dir = Files.createTempDirectory("marduk-teste-interface");
         Path obj = dir.resolve("quad.obj");
         Path mtl = dir.resolve("quad.mtl");
@@ -1613,6 +1666,9 @@ costas.setOpaque(false);
         capital.raio = 100;
         BufferedImage mapa = desenharMapa(mundo, List.of(capital), 640, true);
         verificar(mapa.getWidth() == 640, "mapa falhou");
+        Files.deleteIfExists(obj);
+        Files.deleteIfExists(mtl);
+        Files.deleteIfExists(dir);
         System.out.println("teste interface ok: validacao, comando EET, "
                 + "pesos, quad, mapa e isometrico");
     }

@@ -9,11 +9,13 @@
 #   ./run.sh amostras        gera e regenera as amostras em amostras/
 #   ./run.sh preview         preview isometrico legado, sem a interface
 #
-# Detecta Rust, Java 17 ou maior e gfortran, como na Ishtar. Se faltar
-# gfortran, baixa uma toolchain portatil para a pasta do usuario, sem
-# sudo e sem tocar no sistema, e reusa nas proximas vezes. A mesma
-# toolchain serve para Ishtar e EET. Para mudar o lugar, aponte
-# ENUMA_TOOLCHAIN para outra pasta.
+# Detecta Rust, Java 17 ou maior e gfortran, como na Ishtar. Java
+# vem de JAVA_HOME, ENUMA_JDK, PATH ou do JDK compartilhado em
+# ~/.cache/enuma-elish/jdk-env. Se faltar gfortran, baixa uma
+# toolchain portatil para a pasta do usuario, sem sudo e sem tocar
+# no sistema, e reusa nas proximas vezes. A mesma toolchain serve
+# para Ishtar e EET. Para mudar o lugar, aponte ENUMA_TOOLCHAIN
+# para outra pasta.
 set -eu
 
 RAIZ=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -45,24 +47,40 @@ fi
 command -v cargo >/dev/null 2>&1 || erro "cargo nao encontrado. Instale o Rust com rustup: https://rustup.rs"
 
 # Java 17 ou maior, so para interface, amostras e preview. CLI e smoke
-# nao precisam.
+# nao precisam. Procura JAVA_HOME, ENUMA_JDK, PATH e o JDK
+# compartilhado do cache enuma-elish, vizinho da toolchain do
+# gfortran: sem isso a validacao pulava o Java mesmo com JDK na
+# maquina, so porque ele nao estava no PATH.
 java_ok() {
     JAVA_BIN=""
     JAVAC_BIN=""
-    if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/java" ] && [ -x "$JAVA_HOME/bin/javac" ]; then
-        JAVA_BIN="$JAVA_HOME/bin/java"
-        JAVAC_BIN="$JAVA_HOME/bin/javac"
-    elif command -v java >/dev/null 2>&1 && command -v javac >/dev/null 2>&1; then
-        JAVA_BIN=java
-        JAVAC_BIN=javac
-    else
-        return 1
-    fi
-    versao=$("$JAVA_BIN" -version 2>&1 | head -n 1 | sed -E 's/.*version "([0-9]+).*/\1/')
-    case "$versao" in
-        ''|*[!0-9]*) return 1 ;;
-    esac
-    [ "$versao" -ge 17 ]
+    # Candidato vazio e o PATH. Versao conferida por candidato:
+    # JDK velho num lugar nao esconde JDK novo no outro.
+    for candidato in "${JAVA_HOME:-}" "${ENUMA_JDK:-}" "" \
+            "${XDG_CACHE_HOME:-$HOME/.cache}/enuma-elish/jdk-env"; do
+        if [ -n "$candidato" ]; then
+            [ -x "$candidato/bin/java" ] && [ -x "$candidato/bin/javac" ] \
+                || continue
+            teste_java="$candidato/bin/java"
+            teste_javac="$candidato/bin/javac"
+        else
+            command -v java >/dev/null 2>&1 \
+                && command -v javac >/dev/null 2>&1 || continue
+            teste_java=java
+            teste_javac=javac
+        fi
+        versao=$("$teste_java" -version 2>&1 | head -n 1 \
+            | sed -E 's/.*version "([0-9]+).*/\1/')
+        case "$versao" in
+            ''|*[!0-9]*) continue ;;
+        esac
+        if [ "$versao" -ge 17 ]; then
+            JAVA_BIN="$teste_java"
+            JAVAC_BIN="$teste_javac"
+            return 0
+        fi
+    done
+    return 1
 }
 case "$MODO" in
     interface|amostras|preview)
@@ -177,16 +195,28 @@ if [ "$MODO" = "smoke" ]; then
     exit 0
 fi
 
-mkdir -p java/out amostras
+mkdir -p java/out
 "$JAVAC_BIN" -d java/out java/PreviewEditor.java java/Marduk.java
+
+# Preview abre direto: antes ele regenerava as amostras
+# versionadas antes de abrir a janela, sem ninguem pedir.
+if [ "$MODO" = "preview" ]; then
+    exec "$JAVA_BIN" -cp java/out PreviewEditor saida/cidade.obj saida/cidade.mtl
+fi
+
+mkdir -p amostras
 "$JAVA_BIN" -cp java/out PreviewEditor saida/cidade.obj saida/cidade.mtl --png amostras/cidade-rust.png
 "$JAVA_BIN" -cp java/out PreviewEditor saida/cidade.obj saida/cidade.mtl --png amostras/centro-zigurate.png 2.6
 "$JAVA_BIN" -cp java/out PreviewEditor saida/cidade-lod1.obj saida/cidade-lod1.mtl --png amostras/cidade-lod1.png
 "$JAVA_BIN" -cp java/out PreviewEditor saida/cidade.obj saida/cidade.mtl --png amostras/cidade-costas.png --costas
 # Amostra com mundo: fixture no formato real do Enki, assentamentos
 # espalhados, mapa com todos marcados e isometrico do mundo inteiro.
-FIXTURE="${TMPDIR:-/tmp}/marduk-mundo-fixture.bin"
-SAIDA_MUNDO="${TMPDIR:-/tmp}/marduk-amostra-mundo"
+# Pasta temporaria propria, apagada no fim: a saida do mundo passa
+# de 80 MB e nao fica largada no /tmp.
+TMP_AMOSTRAS=$(mktemp -d "${TMPDIR:-/tmp}/marduk-amostras.XXXXXX")
+trap 'rm -rf "$TMP_AMOSTRAS"' EXIT
+FIXTURE="$TMP_AMOSTRAS/mundo-fixture.bin"
+SAIDA_MUNDO="$TMP_AMOSTRAS/saida-mundo"
 ./target/release/marduk --fixture-enki "$FIXTURE"
 ./target/release/marduk --bin "$FIXTURE" --semente 7 --dados dados/pesos.csv \
     --saida "$SAIDA_MUNDO" >/dev/null
@@ -197,7 +227,3 @@ SAIDA_MUNDO="${TMPDIR:-/tmp}/marduk-amostra-mundo"
 "$JAVA_BIN" -Djava.awt.headless=true -cp java/out Marduk \
     --interface-png amostras/interface.png 1280 820
 echo "amostras regeneradas em amostras/"
-
-if [ "$MODO" = "preview" ]; then
-    exec "$JAVA_BIN" -cp java/out PreviewEditor saida/cidade.obj saida/cidade.mtl
-fi
