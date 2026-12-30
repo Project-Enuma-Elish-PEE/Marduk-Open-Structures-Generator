@@ -151,7 +151,10 @@ por seek de linha dos cinco campos planares e da mascara, sem carregar
 o arquivo inteiro. O `raster_custo` do Fortran roda na grade amostrada
 inteira e o custo medio da janela entra na nota de cada candidato, ao
 lado de fracao seca, variancia de altura, rio medio, temperatura,
-umidade, altura sobre o mar e agua por perto em janela maior. Candidato
+umidade, altura sobre o mar e agua por perto em janela maior. A
+distancia ate a agua sai de transformada chamfer de oito vizinhos em
+duas passadas, simetrica: margem a nordeste pesa igual a margem a
+noroeste, sem diagonal castigada na nota. Candidato
 com centro molhado ou rio forte nem entra. O terreno de cada candidato
 sai das mesmas estatisticas: montanha alta ou acidentada, rio com campo
 de rio na janela, costa com agua de verdade perto e cota baixa, vale

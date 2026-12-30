@@ -36,7 +36,11 @@ const MATS: [(Mat,&str,[u8;3]);15] = [
     (Mat::Folha,"folha",[42,168,74]),(Mat::Areia,"areia",[198,166,112]),
     (Mat::Grama,"grama",[76,152,68]),(Mat::Agua,"agua",[36,150,220]),
     (Mat::Rua,"rua",[166,130,90])];
-fn mat_id(m: Mat) -> usize { MATS.iter().position(|x| x.0 == m).unwrap() }
+// A ordem do enum e a ordem de MATS, e o discriminante e o indice
+// do material na malha e no MTL. Teste no fim do arquivo trava as
+// duas ordens juntas: reordenar um lado sem o outro quebra o teste,
+// nao a cidade em silencio. Sem busca linear a cada triangulo.
+fn mat_id(m: Mat) -> usize { m as usize }
 
 // Estilo muda paleta do MTL e a gramatica do telhado de verdade: peso de
 // telhado plano, duas aguas e quatro aguas, chance de faixa e de parede
@@ -103,6 +107,9 @@ impl Mesh {
     fn juntar(&mut self, outra:&Mesh) {
         let base=self.v.len() as u32;
         self.v.extend_from_slice(&outra.v);
+        // Reserva exata: lote a lote, o vetor de faces realocava e
+        // copiava a malha inteira a cada crescimento.
+        self.t.reserve(outra.t.len());
         for (t,mat) in &outra.t {
             self.t.push(([t[0]+base,t[1]+base,t[2]+base],*mat));
         }
@@ -115,6 +122,7 @@ impl Mesh {
         let base=self.v.len() as u32;
         self.grupos.push((grupo.to_string(),self.t.len()));
         self.v.extend_from_slice(&outra.v);
+        self.t.reserve(outra.t.len());
         for (t,mat) in &outra.t {
             self.t.push(([t[0]+base,t[1]+base,t[2]+base],*mat));
         }
@@ -1077,6 +1085,43 @@ struct Candidato {
     terreno: &'static str,
     orientacao: f32,
 }
+// Transformada chamfer de distancia em duas passadas, oito
+// vizinhos: a passada para frente olha oeste, norte e as duas
+// diagonais do norte, a passada para tras olha leste, sul e as
+// duas diagonais do sul. Com uma diagonal so por passada, o
+// vizinho nordeste e o sudoeste de uma fonte saiam a duas celulas
+// em vez de raiz de duas, 41 por cento longe demais, e a nota de
+// sitio perto de agua dependia da direcao da margem. Deterministica:
+// mesma grade, mesma distancia, sem ordem de mapa nem relogio.
+fn distancia_chamfer(sn: usize, celula: f32,
+                     fonte: &dyn Fn(usize) -> bool) -> Vec<f32> {
+    let diagonal = celula * std::f32::consts::SQRT_2;
+    let mut dist = vec![f32::INFINITY; sn * sn];
+    for k in 0..sn * sn {
+        if fonte(k) {
+            dist[k] = 0.0;
+        }
+    }
+    for j in 0..sn { for i in 0..sn {
+        let k = j * sn + i;
+        if i > 0 { dist[k] = dist[k].min(dist[k - 1] + celula); }
+        if j > 0 {
+            dist[k] = dist[k].min(dist[k - sn] + celula);
+            if i > 0 { dist[k] = dist[k].min(dist[k - sn - 1] + diagonal); }
+            if i + 1 < sn { dist[k] = dist[k].min(dist[k - sn + 1] + diagonal); }
+        }
+    }}
+    for j in (0..sn).rev() { for i in (0..sn).rev() {
+        let k = j * sn + i;
+        if i + 1 < sn { dist[k] = dist[k].min(dist[k + 1] + celula); }
+        if j + 1 < sn {
+            dist[k] = dist[k].min(dist[k + sn] + celula);
+            if i + 1 < sn { dist[k] = dist[k].min(dist[k + sn + 1] + diagonal); }
+            if i > 0 { dist[k] = dist[k].min(dist[k + sn - 1] + diagonal); }
+        }
+    }}
+    dist
+}
 fn candidatos_sitio(info: &MundoInfo, amostra: &Amostra, semente: u64)
     -> (Vec<Candidato>, Vec<f32>) {
     let sn = amostra.sn;
@@ -1126,31 +1171,10 @@ fn candidatos_sitio(info: &MundoInfo, amostra: &Amostra, semente: u64)
     // Distancia ate a fonte de agua do Enki (agua sobre o terreno ou
     // rio forte) por transformada chamfer em duas passadas: cidade
     // nasce perto de agua, nao onde a nota de planicie mandar.
-    let mut dist_agua = vec![f32::INFINITY; sn * sn];
-    for k in 0..sn * sn {
-        if amostra.agua[k] > amostra.altura[k] + 0.05
-            || amostra.altura[k] < info.mar_m || amostra.rio[k] > 0.30 {
-            dist_agua[k] = 0.0;
-        }
-    }
-    for j in 0..sn { for i in 0..sn {
-        let k = j * sn + i;
-        if i > 0 { dist_agua[k] = dist_agua[k].min(dist_agua[k - 1] + amostra.celula); }
-        if j > 0 { dist_agua[k] = dist_agua[k].min(dist_agua[k - sn] + amostra.celula); }
-        if i > 0 && j > 0 {
-            dist_agua[k] = dist_agua[k].min(dist_agua[k - sn - 1]
-                + amostra.celula * std::f32::consts::SQRT_2);
-        }
-    }}
-    for j in (0..sn).rev() { for i in (0..sn).rev() {
-        let k = j * sn + i;
-        if i + 1 < sn { dist_agua[k] = dist_agua[k].min(dist_agua[k + 1] + amostra.celula); }
-        if j + 1 < sn { dist_agua[k] = dist_agua[k].min(dist_agua[k + sn] + amostra.celula); }
-        if i + 1 < sn && j + 1 < sn {
-            dist_agua[k] = dist_agua[k].min(dist_agua[k + sn + 1]
-                + amostra.celula * std::f32::consts::SQRT_2);
-        }
-    }}
+    let dist_agua = distancia_chamfer(sn, amostra.celula, &|k| {
+        amostra.agua[k] > amostra.altura[k] + 0.05
+            || amostra.altura[k] < info.mar_m || amostra.rio[k] > 0.30
+    });
     let r = ((120.0 / amostra.celula).ceil() as usize).max(2);
     let r_agua = ((450.0 / amostra.celula).ceil() as usize).max(r + 1);
     // Margem minima de candidato e a do povoado; tipo maior cobra a sua
@@ -3049,16 +3073,27 @@ fn auditar(m:&Mesh)->(usize,usize,usize) {
     // Vetor de chaves ordenado: BTreeSet por triangulo custava
     // no de arvore e alocacao por face, pico de RAM a toa em
     // maquina pequena. Ordenar e contar repetida da o mesmo numero.
-    let mut chaves:Vec<[(i64,i64,i64);3]>=Vec::with_capacity(m.t.len());
-    for (t,_) in &m.t {
-        let mut chave=[(0,0,0);3];
-        for k in 0..3 { let v=m.v[t[k] as usize];
-            chave[k]=((v[0]*100.0).round() as i64,(v[1]*100.0).round() as i64,(v[2]*100.0).round() as i64); }
-        chave.sort();
-        chaves.push(chave);
+    // Coordenada quantizada a 1 cm cabe em i32 ate 21474 km, folga
+    // de sobra para mundo de 12 km: chave de 36 bytes em vez de 72,
+    // metade do pico da auditoria. Fora dessa faixa, a mesma conta
+    // roda em i64, sem truncar coordenada nenhuma.
+    fn contar_duplicadas<T: Ord + Copy + Default>(m:&Mesh,
+            quantizar:&dyn Fn(f32)->Option<T>) -> Option<usize> {
+        let mut chaves:Vec<[(T,T,T);3]>=Vec::with_capacity(m.t.len());
+        for (t,_) in &m.t {
+            let mut chave=[(T::default(),T::default(),T::default());3];
+            for k in 0..3 { let v=m.v[t[k] as usize];
+                chave[k]=(quantizar(v[0])?,quantizar(v[1])?,quantizar(v[2])?); }
+            chave.sort();
+            chaves.push(chave);
+        }
+        chaves.sort_unstable();
+        Some(chaves.windows(2).filter(|w|w[0]==w[1]).count())
     }
-    chaves.sort_unstable();
-    let coplanares=chaves.windows(2).filter(|w|w[0]==w[1]).count();
+    let coplanares=contar_duplicadas(m,&|v:f32|
+            i32::try_from((v*100.0).round() as i64).ok())
+        .unwrap_or_else(|| contar_duplicadas(m,&|v:f32|
+            Some((v*100.0).round() as i64)).unwrap_or(0));
     (degeneradas,para_baixo,coplanares)
 }
 // Numero com 4 casas decimais direto no buffer, sem passar pela
@@ -3948,6 +3983,58 @@ mod testes {
         assert!(longa.espacamento_pilastra_m <= 18.0);
         assert!(longa.altura_viga_m >= 0.45 && longa.altura_viga_m <= 1.25);
         assert!(longa.largura_pilastra_m > curta.largura_pilastra_m);
+    }
+
+    #[test]
+    fn mat_id_segue_a_ordem_de_mats() {
+        for (i, (mat, _, _)) in MATS.iter().enumerate() {
+            assert_eq!(mat_id(*mat), i);
+        }
+    }
+
+    #[test]
+    fn chamfer_nao_depende_da_direcao() {
+        // Fonte unica no centro: os oito vizinhos a uma celula ou a
+        // raiz de duas, sem diagonal castigada, e celulas opostas
+        // com a mesma distancia.
+        let sn = 9usize;
+        let centro = 4 * sn + 4;
+        let dist = distancia_chamfer(sn, 10.0, &|k| k == centro);
+        let diagonal = 10.0 * std::f32::consts::SQRT_2;
+        for (di, dj, esperado) in [
+            (1isize, 0isize, 10.0f32), (-1, 0, 10.0),
+            (0, 1, 10.0), (0, -1, 10.0),
+            (1, 1, diagonal), (1, -1, diagonal),
+            (-1, 1, diagonal), (-1, -1, diagonal),
+        ] {
+            let k = ((4 + dj) as usize) * sn + (4 + di) as usize;
+            assert!((dist[k] - esperado).abs() < 0.001,
+                    "vizinho {di},{dj}: {} contra {esperado}", dist[k]);
+        }
+        for j in 0..sn { for i in 0..sn {
+            let oposta = (sn - 1 - j) * sn + (sn - 1 - i);
+            assert_eq!(dist[j * sn + i], dist[oposta],
+                       "opostas {i},{j} diferem");
+        }}
+    }
+
+    #[test]
+    fn auditoria_conta_duplicada_em_qualquer_faixa() {
+        let mut m = Mesh::default();
+        m.quad([0.0, 0.0, 0.0], [1.0, 0.0, 0.0],
+               [1.0, 0.0, 1.0], [0.0, 0.0, 1.0], Mat::Pedra);
+        m.quad([0.0, 0.0, 0.0], [1.0, 0.0, 0.0],
+               [1.0, 0.0, 1.0], [0.0, 0.0, 1.0], Mat::Pedra);
+        assert_eq!(auditar(&m).2, 2);
+        // Coordenada alem da faixa i32 em centimetros: a conta em
+        // i64 continua enxergando a duplicada, sem truncar.
+        let longe = 30_000_000.0f32;
+        let mut m = Mesh::default();
+        m.quad([longe, 0.0, 0.0], [longe + 1.0, 0.0, 0.0],
+               [longe + 1.0, 0.0, 1.0], [longe, 0.0, 1.0], Mat::Pedra);
+        m.quad([longe, 0.0, 0.0], [longe + 1.0, 0.0, 0.0],
+               [longe + 1.0, 0.0, 1.0], [longe, 0.0, 1.0], Mat::Pedra);
+        assert_eq!(auditar(&m).2, 2);
     }
 
     #[test]
