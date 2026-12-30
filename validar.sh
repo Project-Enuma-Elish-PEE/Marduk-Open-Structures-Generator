@@ -10,16 +10,26 @@
 # quantidade e tipos variados, grupos OBJ nos dois LODs, soma dos
 # assentamentos igual ao total, centro da capital dentro do mundo,
 # bbox do OBJ, nucleos, centro manual da capital com lote rejeitado
-# pelo rio e erro limpo em bin invalido. Java compila a
-# interface e renderiza mapa e isometrico se houver JDK 17 ou maior;
-# sem Java, avisa e segue.
+# pelo rio, erro limpo em bin invalido e em pesos fracionarios, e
+# cargo test do motor. Java compila a interface e renderiza mapa e
+# isometrico se houver JDK 17 ou maior no JAVA_HOME, no PATH ou no
+# cache compartilhado enuma-elish; sem Java, avisa e segue. Saidas
+# numa pasta temporaria propria, apagada no sucesso.
 set -eu
 cd "$(dirname "$0")"
 
+# Saidas da validacao numa pasta temporaria propria, apagada no
+# sucesso: quatro geracoes de mundo somam centenas de MB e o /tmp
+# fixo enchia em maquina com tmpfs pequeno. Na falha a pasta fica,
+# para olhar o que quebrou.
+TMP_VALIDAR=$(mktemp -d "${TMPDIR:-/tmp}/marduk-validar.XXXXXX")
+LIMPAR_TMP=1
+trap 'if [ "$LIMPAR_TMP" = "1" ]; then rm -rf "$TMP_VALIDAR"; fi' EXIT
+
 ./run.sh smoke >/dev/null
-cp saida/manifesto.json /tmp/marduk-manifesto-1.json
+cp saida/manifesto.json "$TMP_VALIDAR/manifesto-1.json"
 ./target/release/marduk --semente 7 --dados dados/pesos.csv >/dev/null
-cp saida/manifesto.json /tmp/marduk-manifesto-2.json
+cp saida/manifesto.json "$TMP_VALIDAR/manifesto-2.json"
 
 # Primeira ocorrencia do campo: o array de assentamentos repete nomes
 # como objetos e casas, e o total do manifesto vem antes dele.
@@ -28,13 +38,15 @@ campo() {
         | head -n 1 | sed 's/^"[^"]*"://'
 }
 falha() {
+    LIMPAR_TMP=0
     echo "FALHA: $*" >&2
+    echo "saidas da validacao guardadas em $TMP_VALIDAR" >&2
     exit 1
 }
 
 for c in hash_malha hash_dados objetos casas casas_unicas triangulos triangulos_lod1; do
-    a=$(campo "$c" /tmp/marduk-manifesto-1.json)
-    b=$(campo "$c" /tmp/marduk-manifesto-2.json)
+    a=$(campo "$c" "$TMP_VALIDAR/manifesto-1.json")
+    b=$(campo "$c" "$TMP_VALIDAR/manifesto-2.json")
     [ -n "$a" ] && [ "$a" = "$b" ] || falha "campo $c difere entre execucoes: $a contra $b"
 done
 echo "determinismo entre execucoes ok: hash_malha $(campo hash_malha saida/manifesto.json)"
@@ -64,9 +76,9 @@ echo "saida ok: OBJ, MTL, binario MARDUK03, manifesto e validacao"
 
 # Assentamentos num mundo do Enki: fixture gerada pelo proprio
 # binario no formato real, duas geracoes para determinismo.
-FIXTURE=/tmp/marduk-mundo-fixture.bin
-MUNDO1=/tmp/marduk-saida-mundo1
-MUNDO2=/tmp/marduk-saida-mundo2
+FIXTURE="$TMP_VALIDAR/mundo-fixture.bin"
+MUNDO1="$TMP_VALIDAR/saida-mundo1"
+MUNDO2="$TMP_VALIDAR/saida-mundo2"
 ./target/release/marduk --fixture-enki "$FIXTURE" 2>/dev/null
 ./target/release/marduk --bin "$FIXTURE" --semente 7 --dados dados/pesos.csv \
     --estilo costeiro --nucleos 1/2 --saida "$MUNDO1" >/dev/null 2>&1
@@ -107,19 +119,19 @@ for c in objetos casas; do
         || falha "soma de $c dos assentamentos $soma difere do total $(campo "$c" "$MANIFESTO_MUNDO")"
 done
 # Um grupo OBJ por assentamento, mesma ordem nos dois LODs.
-grep '^o assentamento_' "$MUNDO1/cidade.obj" > /tmp/marduk-grupos-lod0.txt
-grep '^o assentamento_' "$MUNDO1/cidade-lod1.obj" > /tmp/marduk-grupos-lod1.txt
-[ "$(wc -l < /tmp/marduk-grupos-lod0.txt)" -eq "$QUANTIDADE" ] \
+grep '^o assentamento_' "$MUNDO1/cidade.obj" > "$TMP_VALIDAR/grupos-lod0.txt"
+grep '^o assentamento_' "$MUNDO1/cidade-lod1.obj" > "$TMP_VALIDAR/grupos-lod1.txt"
+[ "$(wc -l < "$TMP_VALIDAR/grupos-lod0.txt")" -eq "$QUANTIDADE" ] \
     || falha "grupos OBJ do LOD0 nao batem com a quantidade de assentamentos"
-cmp -s /tmp/marduk-grupos-lod0.txt /tmp/marduk-grupos-lod1.txt \
+cmp -s "$TMP_VALIDAR/grupos-lod0.txt" "$TMP_VALIDAR/grupos-lod1.txt" \
     || falha "grupos OBJ diferem entre LOD0 e LOD1"
-grep '^o caminho_' "$MUNDO1/cidade.obj" > /tmp/marduk-caminhos-lod0.txt
-grep '^o caminho_' "$MUNDO1/cidade-lod1.obj" > /tmp/marduk-caminhos-lod1.txt
-cmp -s /tmp/marduk-caminhos-lod0.txt /tmp/marduk-caminhos-lod1.txt \
+grep '^o caminho_' "$MUNDO1/cidade.obj" > "$TMP_VALIDAR/caminhos-lod0.txt"
+grep '^o caminho_' "$MUNDO1/cidade-lod1.obj" > "$TMP_VALIDAR/caminhos-lod1.txt"
+cmp -s "$TMP_VALIDAR/caminhos-lod0.txt" "$TMP_VALIDAR/caminhos-lod1.txt" \
     || falha "grupos de caminho diferem entre LOD0 e LOD1"
-[ "$(wc -l < /tmp/marduk-caminhos-lod0.txt)" -ge $((QUANTIDADE - 1)) ] \
+[ "$(wc -l < "$TMP_VALIDAR/caminhos-lod0.txt")" -ge $((QUANTIDADE - 1)) ] \
     || falha "rede de caminhos nao liga todos os assentamentos"
-head -n 1 /tmp/marduk-grupos-lod0.txt | grep -q '^o assentamento_0_capital$' \
+head -n 1 "$TMP_VALIDAR/grupos-lod0.txt" | grep -q '^o assentamento_0_capital$' \
     || falha "primeiro grupo OBJ nao e a capital"
 CENTRO_X=$(campo centro_mundo_x "$MANIFESTO_MUNDO")
 CENTRO_Z=$(campo centro_mundo_z "$MANIFESTO_MUNDO")
@@ -178,8 +190,13 @@ for campo_ponte in vao_m largura_m altura_viga_m pilastras \
 done
 grep -q '"grade_agua_muralha":true' "$MANIFESTO_MUNDO" \
     || falha "capital sem grade de agua na base da muralha"
-grep -q '"margem_casa_borda_m":42.0' "$MANIFESTO_MUNDO" \
+grep -q '"margem_casa_borda_m":40.0' "$MANIFESTO_MUNDO" \
     || falha "casa sem margem declarada da borda"
+for campo_plataforma in raio_transicao_inicio_m raio_transicao_fim_m \
+        escala_x escala_z rotacao_rad escala_altura; do
+    grep -q "\"$campo_plataforma\":" "$MANIFESTO_MUNDO" \
+        || falha "plataforma sem forma $campo_plataforma no manifesto"
+done
 [ -s "$MUNDO1/limpeza-arvores.csv" ] \
     || falha "limpeza-arvores.csv faltando no mundo"
 ZONAS=$(campo zonas_limpeza_arvores "$MANIFESTO_MUNDO")
@@ -199,66 +216,98 @@ echo "escala e agua ok: capital a $DIST_AGUA m da agua, corrego ligado, sem disc
 # pelo terreno tem que aparecer contado, o centro tem que ser o pedido
 # e os demais assentamentos seguem espalhados pelo mundo.
 ./target/release/marduk --bin "$FIXTURE" --centro 2500,2048 \
-    --saida /tmp/marduk-saida-rio >/dev/null 2>&1
-[ "$(campo centro_mundo_x /tmp/marduk-saida-rio/manifesto.json)" = "2500" ] \
+    --saida "$TMP_VALIDAR/saida-rio" >/dev/null 2>&1
+[ "$(campo centro_mundo_x "$TMP_VALIDAR/saida-rio/manifesto.json")" = "2500" ] \
     || falha "centro manual da capital nao foi respeitado"
 grep -q '"tipo":"capital","terreno":"[^"]*","centro_mundo_x":2500' \
-    /tmp/marduk-saida-rio/manifesto.json \
+    "$TMP_VALIDAR/saida-rio/manifesto.json" \
     || falha "capital do manifesto nao esta no centro manual"
-[ "$(campo quantidade_assentamentos /tmp/marduk-saida-rio/manifesto.json)" -ge 6 ] \
+[ "$(campo quantidade_assentamentos "$TMP_VALIDAR/saida-rio/manifesto.json")" -ge 6 ] \
     || falha "centro manual devia manter os demais assentamentos"
-REJEITADOS_RIO=$(campo lotes_rejeitados_terreno /tmp/marduk-saida-rio/manifesto.json)
+REJEITADOS_RIO=$(campo lotes_rejeitados_terreno "$TMP_VALIDAR/saida-rio/manifesto.json")
 [ "$REJEITADOS_RIO" -gt 0 ] \
     || falha "centro no rio devia rejeitar lote pelo terreno"
 echo "centro manual ok: capital em 2500,2048 com $REJEITADOS_RIO lotes rejeitados pelo terreno"
 # Capital longe do rio natural: corrego artificial volta e liga na fonte.
 ./target/release/marduk --bin "$FIXTURE" --centro 1200,3200 \
-    --saida /tmp/marduk-saida-corrego >/dev/null 2>&1
-grep -q '"corrego_ligado":true' /tmp/marduk-saida-corrego/manifesto.json \
+    --saida "$TMP_VALIDAR/saida-corrego" >/dev/null 2>&1
+grep -q '"corrego_ligado":true' "$TMP_VALIDAR/saida-corrego/manifesto.json" \
     || falha "capital longe do rio devia ter corrego ligado a fonte"
 echo "corrego ok: longe do rio natural o corrego artificial liga na fonte"
 
 # Bin invalido: erro limpo, codigo nonzero, sem panic.
-printf 'lixo' > /tmp/marduk-lixo.bin
-if ./target/release/marduk --bin /tmp/marduk-lixo.bin \
-        --saida /tmp/marduk-saida-lixo >/tmp/marduk-lixo.log 2>&1; then
+printf 'lixo' > "$TMP_VALIDAR/lixo.bin"
+if ./target/release/marduk --bin "$TMP_VALIDAR/lixo.bin" \
+        --saida "$TMP_VALIDAR/saida-lixo" >"$TMP_VALIDAR/lixo.log" 2>&1; then
     falha "bin invalido devia falhar"
 fi
-grep -q "panicked" /tmp/marduk-lixo.log && falha "bin invalido deu panic"
+grep -q "panicked" "$TMP_VALIDAR/lixo.log" && falha "bin invalido deu panic"
 echo "bin invalido ok: erro limpo sem panic"
 
+# Pesos fracionarios: peso e inteiro por contrato, erro limpo com
+# linha, nunca zero silencioso.
+printf 'versao,1\narquetipo,peso_base,peso_centro,peso_margem,custo\ncasa,1.5,2,3,4\n' \
+    > "$TMP_VALIDAR/pesos-ruins.csv"
+if ./target/release/marduk --dados "$TMP_VALIDAR/pesos-ruins.csv" \
+        --saida "$TMP_VALIDAR/saida-pesos" >"$TMP_VALIDAR/pesos.log" 2>&1; then
+    falha "pesos fracionarios deviam falhar"
+fi
+grep -q "linha 3" "$TMP_VALIDAR/pesos.log" \
+    || falha "erro de pesos sem numero da linha"
+grep -q "panicked" "$TMP_VALIDAR/pesos.log" && falha "pesos ruins deram panic"
+echo "pesos ok: fracionario e erro limpo com linha"
+
+# Testes unitarios do motor, se houver cargo. O gfortran da
+# toolchain compartilhada entra pelo build.rs.
+if ! command -v cargo >/dev/null 2>&1 && [ -x "$HOME/.cargo/bin/cargo" ]; then
+    PATH="$HOME/.cargo/bin:$PATH"
+    export PATH
+fi
+if command -v cargo >/dev/null 2>&1; then
+    cargo test --release >/dev/null 2>"$TMP_VALIDAR/cargo-test.log" \
+        || falha "cargo test falhou, veja $TMP_VALIDAR/cargo-test.log"
+    echo "testes ok: cargo test --release passou"
+fi
+
+# Java: JAVA_HOME, PATH ou JDK compartilhado do cache enuma-elish,
+# o mesmo lugar onde a toolchain do gfortran mora.
 JAVA_BIN=java
 JAVAC_BIN=javac
-if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/java" ]; then
-    JAVA_BIN="$JAVA_HOME/bin/java"
-    JAVAC_BIN="$JAVA_HOME/bin/javac"
-fi
+for candidato in "${JAVA_HOME:-}" "${ENUMA_JDK:-}" \
+        "${XDG_CACHE_HOME:-$HOME/.cache}/enuma-elish/jdk-env"; do
+    if [ -n "$candidato" ] && [ -x "$candidato/bin/java" ] \
+            && [ -x "$candidato/bin/javac" ]; then
+        JAVA_BIN="$candidato/bin/java"
+        JAVAC_BIN="$candidato/bin/javac"
+        break
+    fi
+done
 if command -v "$JAVAC_BIN" >/dev/null 2>&1 && command -v "$JAVA_BIN" >/dev/null 2>&1; then
     mkdir -p java/out
     "$JAVAC_BIN" -d java/out java/PreviewEditor.java java/Marduk.java
-    "$JAVA_BIN" -cp java/out PreviewEditor saida/cidade.obj saida/cidade.mtl --png /tmp/marduk-validacao.png
-    [ -s /tmp/marduk-validacao.png ] || falha "preview Java nao renderizou"
+    "$JAVA_BIN" -cp java/out PreviewEditor saida/cidade.obj saida/cidade.mtl --png "$TMP_VALIDAR/validacao.png"
+    [ -s "$TMP_VALIDAR/validacao.png" ] || falha "preview Java nao renderizou"
     "$JAVA_BIN" -cp java/out Marduk --mapa-png "$FIXTURE" \
-        "$MANIFESTO_MUNDO" /tmp/marduk-mapa-validacao.png
-    [ -s /tmp/marduk-mapa-validacao.png ] || falha "mapa Java nao renderizou"
+        "$MANIFESTO_MUNDO" "$TMP_VALIDAR/mapa-validacao.png"
+    [ -s "$TMP_VALIDAR/mapa-validacao.png" ] || falha "mapa Java nao renderizou"
     "$JAVA_BIN" -cp java/out Marduk --iso-png "$MUNDO1/cidade.obj" \
-        "$MUNDO1/cidade.mtl" /tmp/marduk-iso-validacao.png
-    [ -s /tmp/marduk-iso-validacao.png ] || falha "isometrico Java nao renderizou"
+        "$MUNDO1/cidade.mtl" "$TMP_VALIDAR/iso-validacao.png"
+    [ -s "$TMP_VALIDAR/iso-validacao.png" ] || falha "isometrico Java nao renderizou"
     "$JAVA_BIN" -Djava.awt.headless=true -cp java/out Marduk \
-        --interface-png /tmp/marduk-interface-validacao.png 1280 820
-    [ -s /tmp/marduk-interface-validacao.png ] || falha "interface Java nao renderizou"
+        --interface-png "$TMP_VALIDAR/interface-validacao.png" 1280 820
+    [ -s "$TMP_VALIDAR/interface-validacao.png" ] || falha "interface Java nao renderizou"
     "$JAVA_BIN" -Djava.awt.headless=true -cp java/out Marduk \
-        --interface-png /tmp/marduk-interface-minima.png 1020 680
-    [ -s /tmp/marduk-interface-minima.png ] || falha "interface minima nao renderizou"
+        --interface-png "$TMP_VALIDAR/interface-minima.png" 1020 680
+    [ -s "$TMP_VALIDAR/interface-minima.png" ] || falha "interface minima nao renderizou"
     "$JAVA_BIN" -Djava.awt.headless=true -cp java/out Marduk \
-        --interface-png /tmp/marduk-interface-estreita.png 800 600
-    [ -s /tmp/marduk-interface-estreita.png ] || falha "interface estreita nao renderizou"
+        --interface-png "$TMP_VALIDAR/interface-estreita.png" 800 600
+    [ -s "$TMP_VALIDAR/interface-estreita.png" ] || falha "interface estreita nao renderizou"
     "$JAVA_BIN" -Djava.awt.headless=true -cp java/out Marduk --teste-interface \
         || falha "autoteste da interface falhou"
     "$JAVA_BIN" -Djava.awt.headless=true -cp java/out PreviewEditor \
         saida/cidade.obj saida/cidade.mtl \
-        --janela-png /tmp/marduk-preview-janela.png 920 620
-    [ -s /tmp/marduk-preview-janela.png ] || falha "janela do preview nao renderizou"
+        --janela-png "$TMP_VALIDAR/preview-janela.png" 920 620
+    [ -s "$TMP_VALIDAR/preview-janela.png" ] || falha "janela do preview nao renderizou"
     echo "java ok: interface compila, renderiza em tres tamanhos e passa no autoteste, mapa, isometrico e preview renderizam"
 else
     echo "java nao encontrado, preview nao conferido nesta maquina"

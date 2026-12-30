@@ -4,6 +4,9 @@
 // Auditoria visual 2026-12-29: enrolamento, orientacao para a rua, portao,
 // ponte, ameia, faixa, canal, ruas e LOD corrigidos apos rasterizar a cidade
 // inteira em quatro azimutes, zooms e modo costas. Ver AUDITORIA.md.
+// Primitiva geometrica recebe dimensoes explicitas de proposito: agrupar
+// em struct so para calar o clippy esconderia a forma de quem le.
+#![allow(clippy::too_many_arguments)]
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 use std::env;
@@ -212,7 +215,10 @@ fn coluna(m:&mut Mesh,tr:Tr,cx:f32,cz:f32,h:f32,r:f32,lod:u8,capitel:bool) {
     let topo=if capitel{h-r*1.1}else{h};
     cilindro(m,tr,cx,cz,r,r*0.82,r*0.8,topo,if lod==0{10}else{6},Mat::Parede,!capitel);
     if capitel { frustum(m,tr.mover(cx,0.0,cz),r*2.6,r*2.6,h-r*1.1,h,-r*0.25,Mat::Pedra); }
-    m.conta("coluna_com_capitel");
+    // Instancia logica, nao so geometria do LOD: coluna quebrada de
+    // ruina conta como coluna, sem fingir capitel que ela nao tem.
+    m.conta("coluna");
+    if capitel { m.conta("coluna_com_capitel"); }
 }
 // Vao em arco encostado na parede inclinada: z da base e z do topo seguem o
 // recuo da parede, sem flutuar nem afundar.
@@ -234,14 +240,21 @@ fn janela(m:&mut Mesh,tr:Tr,cx:f32,y:f32,z0:f32,z1:f32,w:f32,h:f32) {
 // Ameias distribuidas por igual, recuadas da borda, com vao opcional no meio
 // de cada lado para escada ou portao. LOD1 vira parapeito continuo, sem pop.
 fn ameias(m:&mut Mesh,tr:Tr,w:f32,d:f32,y:f32,mat:Mat,lod:u8,vao:f32) {
+    let nx=((w/1.65).round() as i32).max(1); let nz=((d/1.65).round() as i32).max(1);
     if lod>0 {
         for (cx,cz,ww,dd) in [(0.0,-d/2.0+0.19,w,0.38),(0.0,d/2.0-0.19,w,0.38),
                               (-w/2.0+0.19,0.0,0.38,d),(w/2.0-0.19,0.0,0.38,d)] {
             frustum(m,tr.mover(cx,0.0,cz),ww,dd,y,y+0.38,0.04,mat);
         }
+        // Parapeto continuo no LOD1, mas a contagem logica de ameias
+        // e a mesma do LOD0: assentamento pequeno, que so gera LOD1,
+        // nao pode sumir da contagem de instancias do manifesto.
+        for i in 0..nx { let x=-w/2.0+(i as f32+0.5)*w/nx as f32;
+            if x.abs()>=vao/2.0 { m.conta("ameia"); m.conta("ameia"); } }
+        for i in 0..nz { let z=-d/2.0+(i as f32+0.5)*d/nz as f32;
+            if z.abs()>=vao/2.0 { m.conta("ameia"); m.conta("ameia"); } }
         return;
     }
-    let nx=((w/1.65).round() as i32).max(1); let nz=((d/1.65).round() as i32).max(1);
     for i in 0..nx { let x=-w/2.0+(i as f32+0.5)*w/nx as f32;
         if x.abs()<vao/2.0 { continue; }
         for z in [-d/2.0+0.19,d/2.0-0.19] {
@@ -364,7 +377,7 @@ fn arco_ponte(m:&mut Mesh,tr:Tr,vao:f32,largura:f32,altura:f32,mat:Mat,lod:u8) {
         let x=-vao/2.0+vao*t;
         frustum(m,tr.mover(x,0.0,0.0),0.34,largura-0.7,
                 ydeck(t)-0.12-altura_viga*0.82,ydeck(t)-0.10,0.03,Mat::Madeira);
-        if lod==0 { m.conta("travessa_ponte"); }
+        m.conta("travessa_ponte");
     }
     let montantes=((vao/2.5).ceil() as i32).clamp(4,32);
     for lado in [-largura/2.0+0.18,largura/2.0-0.18] {
@@ -379,14 +392,16 @@ fn arco_ponte(m:&mut Mesh,tr:Tr,vao:f32,largura:f32,altura:f32,mat:Mat,lod:u8) {
                        tr.p(x0,y0+0.07,lado+0.09),tr.p(x1,y1+0.07,lado+0.09),Mat::Madeira);
             }
         }
-        if lod==0 {
-            for i in 0..=montantes {
+        // Montante so vira geometria no LOD0, contagem logica vale
+        // nos dois, igual a ameia.
+        for i in 0..=montantes {
+            if lod==0 {
                 let t=i as f32/montantes as f32;
                 let x=-vao/2.0+vao*t;
                 frustum(m,tr.mover(x,0.0,lado),0.16,0.16,
                         ydeck(t),ydeck(t)+1.12,0.02,Mat::Madeira);
-                m.conta("montante_guarda_corpo");
             }
+            m.conta("montante_guarda_corpo");
         }
         m.conta("guarda_corpo_ponte");
     }
@@ -475,22 +490,23 @@ fn ponte_caminho(m:&mut Mesh,a:(f32,f32),b:(f32,f32),largura_caminho:f32,
     }
     m.conta("viga_longitudinal_ponte"); m.conta("viga_longitudinal_ponte");
     m.conta("guarda_corpo_ponte"); m.conta("guarda_corpo_ponte");
-    let travessas=if lod==0{((vao/3.0).ceil() as usize).clamp(3,40)}else{4};
+    let travessas_logicas=((vao/3.0).ceil() as usize).clamp(3,40);
+    let travessas=if lod==0{travessas_logicas}else{4};
     for i in 0..=travessas {
         let t=i as f32/travessas as f32; let centro=ponto(t,0.0);
         caixa_orientada(m,centro,perp,dim.largura_m-0.55,0.32,
             cota(t)-0.16-dim.altura_viga_m*0.82,cota(t)-0.14,Mat::Madeira);
-        if lod==0 { m.conta("travessa_ponte"); }
     }
-    if lod==0 {
-        let montantes=((vao/2.5).ceil() as usize).clamp(3,48);
-        for lado in [-dim.largura_m/2.0+0.18,dim.largura_m/2.0-0.18] {
-            for i in 0..=montantes {
+    for _ in 0..=travessas_logicas { m.conta("travessa_ponte"); }
+    let montantes=((vao/2.5).ceil() as usize).clamp(3,48);
+    for lado in [-dim.largura_m/2.0+0.18,dim.largura_m/2.0-0.18] {
+        for i in 0..=montantes {
+            if lod==0 {
                 let t=i as f32/montantes as f32;
                 caixa_orientada(m,ponto(t,lado),eixo,0.16,0.16,
                     cota(t),cota(t)+dim.guarda_corpo_m+0.04,Mat::Madeira);
-                m.conta("montante_guarda_corpo");
             }
+            m.conta("montante_guarda_corpo");
         }
     }
     // Encontros nas margens e pilastras intermediarias. Fundacao
@@ -554,24 +570,77 @@ struct Arquetipo { nome:&'static str, base:u32, centro:u32, margem:u32, custo:u3
 // humana, 2,4 m para olho a 1,75 m, sem virar portal monumental.
 const PASSO_QUADRA: f32 = 30.0;
 const LARGURA_RUA: f32 = 7.0;
+// Centro do lote a pelo menos isto da muralha ou do recorte: com o
+// centro na metade util da quadra, a fileira externa da capital fica
+// a 40,75 m da muralha e a parede a cerca de 35 m dela.
+const MARGEM_CASA_BORDA: f32 = 40.0;
 const REGISTRO:[&str;8]=["casa","mercado","palacio","templo","torre","muro","ponte","ruina"];
+// Peso e inteiro por contrato. Linha malformada, peso fracionario ou
+// negativo, arquetipo desconhecido e duplicado sao erro limpo com
+// numero da linha, nunca zero silencioso mudando a cidade. Arquetipo
+// ausente continua valendo zero, tabela parcial e escolha de quem edita.
 fn ler_pesos(path:&str)->Result<(u32,Vec<Arquetipo>,u64),String> {
     let txt=fs::read_to_string(path)
         .map_err(|e| format!("nao consegui ler os pesos em {path}: {e}"))?;
-    let mut versao=1; let mut mapa=BTreeMap::new();
-    for linha in txt.lines() { let p:Vec<&str>=linha.split(',').collect();
-        if p.len()==2 && p[0]=="versao" { versao=p[1].parse().unwrap_or(1); }
-        if p.len()==5 && REGISTRO.contains(&p[0]) {
-            mapa.insert(p[0].to_string(),Arquetipo{nome:REGISTRO.iter().find(|x|**x==p[0]).unwrap(),
-                base:p[1].parse().unwrap_or(0),centro:p[2].parse().unwrap_or(0),
-                margem:p[3].parse().unwrap_or(0),custo:p[4].parse().unwrap_or(0)}); } }
+    let inteiro=|valor:&str,linha:usize,campo:&str|->Result<u32,String>{
+        let n:u32=valor.trim().parse().map_err(|_|
+            format!("pesos em {path} linha {linha}: {campo} nao e inteiro sem sinal: {}",valor.trim()))?;
+        if n>1_000_000 {
+            return Err(format!("pesos em {path} linha {linha}: {campo} acima de 1000000: {n}"));
+        }
+        Ok(n)
+    };
+    let mut versao=None; let mut mapa:BTreeMap<&'static str,Arquetipo>=BTreeMap::new();
+    let mut cabecalho=false;
+    for (indice,linha_bruta) in txt.lines().enumerate() {
+        let linha=indice+1;
+        let texto=linha_bruta.trim();
+        if texto.is_empty() { continue; }
+        let p:Vec<&str>=texto.split(',').collect();
+        if p.len()==2 && p[0].trim()=="versao" {
+            if versao.is_some() {
+                return Err(format!("pesos em {path} linha {linha}: versao duplicada"));
+            }
+            versao=Some(inteiro(p[1],linha,"versao")?);
+        } else if p.len()==5 && p[0].trim()=="arquetipo" {
+            if cabecalho {
+                return Err(format!("pesos em {path} linha {linha}: cabecalho duplicado"));
+            }
+            cabecalho=true;
+        } else if p.len()==5 {
+            let nome=p[0].trim();
+            let Some(&registro)=REGISTRO.iter().find(|x|**x==nome) else {
+                return Err(format!("pesos em {path} linha {linha}: arquetipo desconhecido: {nome}"));
+            };
+            if mapa.contains_key(registro) {
+                return Err(format!("pesos em {path} linha {linha}: arquetipo duplicado: {nome}"));
+            }
+            mapa.insert(registro,Arquetipo{nome:registro,
+                base:inteiro(p[1],linha,"peso_base")?,
+                centro:inteiro(p[2],linha,"peso_centro")?,
+                margem:inteiro(p[3],linha,"peso_margem")?,
+                custo:inteiro(p[4],linha,"custo")?});
+        } else {
+            return Err(format!("pesos em {path} linha {linha}: esperado versao,N ou arquetipo,peso_base,peso_centro,peso_margem,custo"));
+        }
+    }
+    let Some(versao)=versao else {
+        return Err(format!("pesos em {path}: falta a linha versao,N"));
+    };
+    if !cabecalho {
+        return Err(format!("pesos em {path}: falta o cabecalho arquetipo,peso_base,..."));
+    }
+    if mapa.is_empty() {
+        return Err(format!("pesos em {path}: nenhum arquetipo na tabela"));
+    }
     let mut hash=0xcbf29ce484222325u64;
     for b in txt.bytes() { hash^=b as u64; hash=hash.wrapping_mul(0x100000001b3); }
     Ok((versao,REGISTRO.iter().map(|n|mapa.get(*n).cloned().unwrap_or(
         Arquetipo{nome:n,base:0,centro:0,margem:0,custo:0})).collect(),hash))
 }
 fn escolher(pesos:&[Arquetipo],zona:&str,r:&mut Rng)->usize {
-    let w:Vec<u64>=pesos.iter().map(|a|(a.base+match zona{"centro"=>a.centro,"margem"=>a.margem,_=>0}) as u64).collect();
+    let w:Vec<u64>=pesos.iter().map(|a|a.base as u64
+        +match zona{"centro"=>a.centro,"margem"=>a.margem,_=>0} as u64).collect();
     let total:u64=w.iter().sum(); let mut sorteio=if total==0{0}else{r.next()%total};
     for (i,p) in w.iter().enumerate() { if sorteio<*p {return i;} sorteio-=p; } 0
 }
@@ -878,9 +947,11 @@ fn ler_mundo(path: &Path) -> Result<(MundoInfo, Amostra), String> {
     let n = grade as usize;
     let mundo_m = f32::from_le_bytes([cab[28], cab[29], cab[30], cab[31]]);
     let mar_m = f32::from_le_bytes([cab[32], cab[33], cab[34], cab[35]]);
-    if !mundo_m.is_finite() || mundo_m < 320.0 {
+    // Capital tem raio de pegada de 400 m: mundo menor que o dobro
+    // mais margem nao cabe a capital dentro das coordenadas dele.
+    if !mundo_m.is_finite() || mundo_m < 812.0 {
         return Err(format!(
-            "mundo de {mundo_m:.0} m e pequeno demais para a cidade murada de 208 m"));
+            "mundo de {mundo_m:.0} m e pequeno demais para a capital de raio 400 m (minimo 812 m); gere a cidade local sem --bin"));
     }
     if !mar_m.is_finite() {
         return Err("nivel do mar nao finito no cabecalho do mundo".into());
@@ -914,15 +985,18 @@ fn ler_mundo(path: &Path) -> Result<(MundoInfo, Amostra), String> {
 }
 
 // Retalho fino ao redor do sitio: leitura por seek de segmentos de linha,
-// passo de pelo menos 1,5 m, janela de 384 m. E ele que assenta fundacao,
-// transicao e rejeicao de lote no terreno de verdade.
-fn ler_retalho(path: &Path, info: &MundoInfo, centro_x: f32, centro_z: f32)
+// passo de pelo menos 1,5 m, janela cobrindo a pegada inteira do
+// assentamento (no minimo 384 m de lado). E ele que assenta fundacao,
+// transicao e rejeicao de lote no terreno de verdade, inclusive o lote
+// perto da borda, que antes caia na amostra grossa.
+fn ler_retalho(path: &Path, info: &MundoInfo, centro_x: f32, centro_z: f32,
+               raio_m: f32)
     -> Result<Retalho, String> {
     let n = info.grade;
     let celula = info.mundo_m / (n as f32 - 1.0);
     let passo_cel = ((1.5 / celula).round() as usize).max(1);
     let passo_m = celula * passo_cel as f32;
-    let meia = (192.0 / passo_m).ceil() as i64;
+    let meia = (raio_m.max(192.0) / passo_m).ceil() as i64;
     let ic = (centro_x / celula).round() as i64;
     let jc = (centro_z / celula).round() as i64;
     let i0 = (ic - meia * passo_cel as i64).clamp(0, n as i64 - 1);
@@ -990,7 +1064,7 @@ struct Candidato {
     orientacao: f32,
 }
 fn candidatos_sitio(info: &MundoInfo, amostra: &Amostra, semente: u64)
-    -> Vec<Candidato> {
+    -> (Vec<Candidato>, Vec<f32>) {
     let sn = amostra.sn;
     let alt64: Vec<f64> = amostra.altura.iter().map(|v| *v as f64).collect();
     let (mut decl, mut curv, mut custo) =
@@ -1163,7 +1237,9 @@ fn candidatos_sitio(info: &MundoInfo, amostra: &Amostra, semente: u64)
     }
     candidatos.sort_by(|a, b| b.nota.partial_cmp(&a.nota)
         .unwrap_or(std::cmp::Ordering::Equal));
-    candidatos
+    // Grade de distancia da agua volta junto: centro manual mede a
+    // distancia no centro pedido, nao no candidato seco mais perto.
+    (candidatos, dist_agua)
 }
 
 // Plano de assentamentos do mundo: capital no melhor sitio, ou no centro
@@ -1234,18 +1310,24 @@ fn plano_assentamentos(info: &MundoInfo, amostra: &Amostra, semente: u64,
     -> Result<Vec<Plano>, String> {
     let alvo = ((info.mundo_m / 640.0).round() as usize).clamp(1, 24);
     let tipos = tipos_do_mundo(alvo);
-    let candidatos = candidatos_sitio(info, amostra, semente);
+    let (candidatos, dist_agua) = candidatos_sitio(info, amostra, semente);
+    let distancia_agua_no = |x: f32, z: f32| -> f32 {
+        bilinear(&dist_agua, amostra.sn, amostra.sn,
+                 x / amostra.celula, z / amostra.celula)
+    };
     if candidatos.is_empty() && manual.is_none() {
         return Err("nenhum sitio seco encontrado no mundo; tente --centro manual".into());
     }
     // Capital: centro manual forcado, ou melhor nota com fracao seca alta
     // e margem para a pegada inteira dentro do mundo.
     let (capital, resto): (Plano, Vec<&Candidato>) = if let Some((x, z)) = manual {
-        let margem = Perfil::por_tipo("capital").meia + 8.0;
+        // Mesma margem da capital automatica: pegada inteira dentro
+        // das coordenadas do mundo, centro manual nao fura a borda.
+        let margem = Perfil::por_tipo("capital").raio + 6.0;
         if x < margem || z < margem
             || x > info.mundo_m - margem || z > info.mundo_m - margem {
             return Err(format!(
-                "centro manual {x:.0},{z:.0} fora da faixa util do mundo de {:.0} m (margem de {margem:.0} m para a muralha)",
+                "centro manual {x:.0},{z:.0} fora da faixa util do mundo de {:.0} m (margem de {margem:.0} m para a pegada da capital)",
                 info.mundo_m));
         }
         let perto = candidatos.iter()
@@ -1260,8 +1342,8 @@ fn plano_assentamentos(info: &MundoInfo, amostra: &Amostra, semente: u64,
         (Plano { nome: String::new(), tipo: "capital", terreno,
                  cx: x, cz: z, raio: Perfil::por_tipo("capital").raio,
                  orientacao,
-                 distancia_agua_m: perto.map(|c| c.distancia_agua_m)
-                     .unwrap_or(f32::INFINITY), depth: -1, pai: None },
+                 distancia_agua_m: distancia_agua_no(x, z),
+                 depth: -1, pai: None },
          candidatos.iter().collect())
     } else {
         let margem = (Perfil::por_tipo("capital").raio + 6.0).min(info.mundo_m / 2.0 - 4.0);
@@ -1309,6 +1391,18 @@ fn plano_assentamentos(info: &MundoInfo, amostra: &Amostra, semente: u64,
     };
     let lado_grade = (alvo as f32).sqrt().ceil() as usize;
     let celula_grade = info.mundo_m / lado_grade.max(1) as f32;
+    // Candidatos separados por celula uma vez so, na ordem de nota
+    // que ja traziam. Antes cada rodada varria a lista inteira para
+    // cada celula: em mundo grande era o custo dominante do plano.
+    let mut baldes: Vec<Vec<&Candidato>> =
+        vec![Vec::new(); lado_grade * lado_grade];
+    for c in &resto {
+        let gi = (c.cx / celula_grade) as usize;
+        let gj = (c.cz / celula_grade) as usize;
+        if gi < lado_grade && gj < lado_grade {
+            baldes[gj * lado_grade + gi].push(c);
+        }
+    }
     // Uma celula por vez, sempre a que fica mais longe do que ja foi
     // escolhido, com a nota desempatando: assentamento no mundo inteiro,
     // nao so na regiao de nota alta.
@@ -1324,11 +1418,10 @@ fn plano_assentamentos(info: &MundoInfo, amostra: &Amostra, semente: u64,
                 // distancia do que ja foi escolhido e terreno novo:
                 // costa, rio, vale e montanha tambem ganham assentamento.
                 let mut examinados = 0;
-                for c in resto.iter().filter(|c| {
-                    (c.cx / celula_grade) as usize == gi
-                        && (c.cz / celula_grade) as usize == gj
-                        && aceita(c, &escolhidos, 640.0, espacamento, 0.75, 800.0)
-                }) {
+                for c in baldes[gj * lado_grade + gi].iter()
+                    .filter(|c| aceita(c, &escolhidos, 640.0, espacamento,
+                                       0.75, 800.0))
+                {
                     examinados += 1;
                     if examinados > 40 {
                         break;
@@ -1421,7 +1514,7 @@ fn plano_assentamentos(info: &MundoInfo, amostra: &Amostra, semente: u64,
 fn montar_sitio(path: &Path, info: &std::rc::Rc<MundoInfo>,
                 amostra: &std::rc::Rc<Amostra>, plano: &Plano)
     -> Result<Sitio, String> {
-    let retalho = ler_retalho(path, info, plano.cx, plano.cz)?;
+    let retalho = ler_retalho(path, info, plano.cx, plano.cz, plano.raio)?;
     let alcance = plano.raio.min(160.0);
     let mut alturas: Vec<f32> = Vec::new();
     for rj in 0..retalho.nz {
@@ -1472,14 +1565,17 @@ fn caminho_agua(info: &MundoInfo, amostra: &Amostra,
     let mut custo = vec![f32::INFINITY; sn * sn];
     let mut pai = vec![usize::MAX; sn * sn];
     custo[origem] = 0.0;
-    // Fila de prioridade simples por varredura de baldes de custo:
-    // grade amostrada e pequena e o raio e limitado.
-    let mut fila: Vec<usize> = vec![origem];
+    // Heap binario com desempate pelo indice do no: a varredura do
+    // minimo na fila inteira era quadratica no raio de busca e
+    // dominava o corrego em grade amostrada grande.
+    let mut fila: BinaryHeap<ItemFila> = BinaryHeap::new();
+    fila.push(ItemFila { custo: 0.0, no: origem });
     let mut destino = usize::MAX;
-    while let Some(pos) = (0..fila.len())
-        .min_by(|&a, &b| custo[fila[a]].partial_cmp(&custo[fila[b]])
-            .unwrap_or(std::cmp::Ordering::Equal)) {
-        let k = fila.swap_remove(pos);
+    while let Some(item) = fila.pop() {
+        let k = item.no;
+        if item.custo > custo[k] + 0.001 {
+            continue;
+        }
         if fonte(k) {
             destino = k;
             break;
@@ -1512,7 +1608,7 @@ fn caminho_agua(info: &MundoInfo, amostra: &Amostra,
             if novo < custo[nk] && novo <= limite {
                 custo[nk] = novo;
                 pai[nk] = k;
-                fila.push(nk);
+                fila.push(ItemFila { custo: novo, no: nk });
             }
         }
     }
@@ -1649,13 +1745,29 @@ fn posto_assentamento(tipo:&str)->i32 {
     match tipo {"capital"=>0,"cidade"=>1,"vila"=>2,"aldeia"=>3,_=>4}
 }
 struct GradeCaminho {
-    n:usize, celula:f32, passo_amostra:usize,
+    n:usize, celula:f32,
+    // Campos amostrados nos nos da grade uma vez so: cada Dijkstra
+    // da rede lia altura, agua, rio e mascara por vizinho expandido,
+    // e a mascara ainda era convertida inteira a cada ligacao.
+    altura:Vec<f32>, agua:Vec<f32>, rio:Vec<f32>, mascara:Vec<f32>,
 }
 impl GradeCaminho {
     fn nova(info:&MundoInfo,amostra:&Amostra)->GradeCaminho {
         let passo=((amostra.sn+383)/384).max(1);
         let n=(amostra.sn-1)/passo+1;
-        GradeCaminho{n,celula:info.mundo_m/(n-1).max(1) as f32,passo_amostra:passo}
+        let amostrar=|campo:&[f32]|->Vec<f32>{
+            let mut saida=Vec::with_capacity(n*n);
+            for j in 0..n { for i in 0..n {
+                saida.push(campo[(j*passo).min(amostra.sn-1)*amostra.sn
+                    +(i*passo).min(amostra.sn-1)]);
+            }}
+            saida
+        };
+        let mascara_f32:Vec<f32>=amostra.mascara.iter()
+            .map(|v|*v as f32).collect();
+        GradeCaminho{n,celula:info.mundo_m/(n-1).max(1) as f32,
+            altura:amostrar(&amostra.altura),agua:amostrar(&amostra.agua),
+            rio:amostrar(&amostra.rio),mascara:amostrar(&mascara_f32)}
     }
     fn no(&self,wx:f32,wz:f32)->usize {
         let i=((wx/self.celula).round() as i64).clamp(0,self.n as i64-1) as usize;
@@ -1665,10 +1777,29 @@ impl GradeCaminho {
     fn ponto(&self,k:usize)->(f32,f32) {
         ((k%self.n) as f32*self.celula,(k/self.n) as f32*self.celula)
     }
-    fn campo(&self,amostra:&Amostra,campo:&[f32],k:usize)->f32 {
-        let i=((k%self.n)*self.passo_amostra).min(amostra.sn-1);
-        let j=((k/self.n)*self.passo_amostra).min(amostra.sn-1);
-        campo[j*amostra.sn+i]
+    // Mascara de pegada por no: bit do assentamento cuja pegada
+    // cobre o no. Calculada uma vez para a rede inteira, no lugar
+    // de varrer todos os planos a cada vizinho expandido.
+    fn mascara_pegadas(&self,planos:&[Plano])->Vec<u32> {
+        let mut mascara=vec![0u32;self.n*self.n];
+        for (idx,p) in planos.iter().enumerate().take(32) {
+            let raio=p.raio*0.86;
+            let i0=(((p.cx-raio)/self.celula).floor() as i64)
+                .clamp(0,self.n as i64-1) as usize;
+            let i1=(((p.cx+raio)/self.celula).ceil() as i64)
+                .clamp(0,self.n as i64-1) as usize;
+            let j0=(((p.cz-raio)/self.celula).floor() as i64)
+                .clamp(0,self.n as i64-1) as usize;
+            let j1=(((p.cz+raio)/self.celula).ceil() as i64)
+                .clamp(0,self.n as i64-1) as usize;
+            for j in j0..=j1 { for i in i0..=i1 {
+                let (wx,wz)=self.ponto(j*self.n+i);
+                if (wx-p.cx).hypot(wz-p.cz)<raio {
+                    mascara[j*self.n+i]|=1u32<<idx;
+                }
+            }}
+        }
+        mascara
     }
 }
 #[derive(Clone, Copy)]
@@ -1687,9 +1818,9 @@ impl Ord for ItemFila {
 // Dijkstra de varias fontes ate qualquer alvo. Fontes carregam depth
 // e dono do tronco. Devolve alvo, custo, nos do caminho da fonte ao
 // alvo e a fonte vencedora.
-fn dijkstra_rede(info:&MundoInfo,amostra:&Amostra,grade:&GradeCaminho,
+fn dijkstra_rede(info:&MundoInfo,grade:&GradeCaminho,
                  fontes:&[(usize,i32,usize)],alvos:&BTreeSet<usize>,
-                 planos:&[Plano],semente:u64,
+                 planos:&[Plano],pegadas:&[u32],semente:u64,
                  rede:&BTreeSet<usize>)
     -> Option<(usize,f32,Vec<usize>,usize,i32,usize)> {
     let total=grade.n*grade.n;
@@ -1698,7 +1829,13 @@ fn dijkstra_rede(info:&MundoInfo,amostra:&Amostra,grade:&GradeCaminho,
     let mut fonte_de=vec![usize::MAX;total];
     let mut depth_de=vec![-1i32;total];
     let mut dono_de=vec![usize::MAX;total];
-    let mascara_f32:Vec<f32>=amostra.mascara.iter().map(|v|*v as f32).collect();
+    // Pegada de alvo nao penaliza: caminho tem que entrar nela.
+    let mut permitidos=0u32;
+    for (idx,p) in planos.iter().enumerate().take(32) {
+        if alvos.contains(&grade.no(p.cx,p.cz)) {
+            permitidos|=1u32<<idx;
+        }
+    }
     let mut fila=BinaryHeap::new();
     for &(no,depth,dono) in fontes {
         if 0.0<custo[no] {
@@ -1714,26 +1851,23 @@ fn dijkstra_rede(info:&MundoInfo,amostra:&Amostra,grade:&GradeCaminho,
             alvo_final=k; break;
         }
         let (i,j)=((k%grade.n) as i64,(k/grade.n) as i64);
-        let h0=grade.campo(amostra,&amostra.altura,k);
+        let h0=grade.altura[k];
         for (di,dj) in [(1i64,0i64),(-1,0),(0,1),(0,-1),(1,1),(1,-1),(-1,1),(-1,-1)] {
             let (ni,nj)=(i+di,j+dj);
             if ni<0||nj<0||ni>=grade.n as i64||nj>=grade.n as i64 { continue; }
             let nk=nj as usize*grade.n+ni as usize;
             let passo=grade.celula*if di!=0&&dj!=0{std::f32::consts::SQRT_2}else{1.0};
-            let h1=grade.campo(amostra,&amostra.altura,nk);
+            let h1=grade.altura[nk];
             let declive=((h1-h0).abs()/passo).min(2.0);
-            let agua=grade.campo(amostra,&amostra.agua,nk);
-            let rio=grade.campo(amostra,&amostra.rio,nk);
-            let mascara=grade.campo(amostra,&mascara_f32,nk);
+            let agua=grade.agua[nk];
+            let rio=grade.rio[nk];
+            let mascara=grade.mascara[nk];
             let molhado=mascara<0.5||h1<info.mar_m+0.15||agua>h1+0.12||rio>0.30;
-            let (wx,wz)=grade.ponto(nk);
             // Atravessar outro assentamento custa caro: caminho
             // contorna pegada alheia em vez de cortar rua e casa.
-            let dentro_outro=planos.iter().enumerate().any(|(idx,p)| {
-                !alvos.contains(&grade.no(p.cx,p.cz))
-                    && idx!=dono_de[k]
-                    && (wx-p.cx).hypot(wz-p.cz)<p.raio*0.86
-            });
+            let dono=dono_de[k];
+            let dentro_outro=pegadas[nk] & !permitidos
+                & !(if dono<32 {1u32<<dono} else {0}) != 0;
             let ruido=((splitmix(semente^(nk as u64).wrapping_mul(0x9e3779b97f4a7c15))>>40) as f32
                 /(1u64<<24) as f32)*0.10;
             let mut multiplicador=1.0+ruido+declive*7.0+rio*2.5;
@@ -1792,7 +1926,8 @@ fn rede_caminhos(info:&MundoInfo,amostra:&Amostra,planos:&mut [Plano],
         return Vec::new();
     }
     let grade=GradeCaminho::nova(info,amostra);
-    for p in planos.iter_mut() { p.depth=-1; p.pai=None; }
+    let pegadas=grade.mascara_pegadas(planos);
+    for p in planos.iter_mut() { p.depth = -1; p.pai=None; }
     planos[0].depth=0;
     // Rede nasce no centro da capital e cresce como raiz.
     let mut rede:BTreeSet<usize>=BTreeSet::new();
@@ -1801,11 +1936,41 @@ fn rede_caminhos(info:&MundoInfo,amostra:&Amostra,planos:&mut [Plano],
     rede.insert(centro_capital); fontes.push((centro_capital,0,0));
     let mut caminhos:Vec<CaminhoRede>=Vec::new();
     while planos.iter().any(|p|p.depth==-1) {
+        // Tronco que ja passou pelo centro de um depth -1 liga ele
+        // direto. Sem isto o Dijkstra via o alvo como fonte de custo
+        // zero sem pai, nunca aceitava e o assentamento ficava fora
+        // da rede para sempre.
+        let ja_no_tronco=planos.iter().enumerate()
+            .find(|(_,p)|p.depth==-1
+                && rede.contains(&grade.no(p.cx,p.cz)))
+            .map(|(indice,p)|{
+                let no=grade.no(p.cx,p.cz);
+                let (_,depth,dono)=fontes.iter()
+                    .find(|(fonte,_,_)|*fonte==no).copied()
+                    .unwrap_or((no,0,0));
+                (indice,no,depth,dono)
+            });
+        if let Some((indice,no,depth_pai,dono))=ja_no_tronco {
+            planos[indice].depth=depth_pai+1;
+            planos[indice].pai=Some(dono);
+            let (classe,largura,elaborado)=classe_caminho(
+                &planos[dono],&planos[indice],planos[indice].depth,false);
+            let pontos=vec![grade.ponto(no),
+                            (planos[indice].cx,planos[indice].cz)];
+            let comprimento=pontos.windows(2)
+                .map(|w|(w[1].0-w[0].0).hypot(w[1].1-w[0].1)).sum();
+            caminhos.push(CaminhoRede{de:dono,para:indice,
+                depth:planos[indice].depth,classe,largura,elaborado,
+                extra:false,pontos,comprimento_m:comprimento,
+                pontes:Vec::new()});
+            continue;
+        }
         // So depth -1 entra: quem ja ligou vira tronco, nao alvo.
         let alvos:BTreeSet<usize>=planos.iter().filter(|p|p.depth==-1)
             .map(|p|grade.no(p.cx,p.cz)).collect();
         let Some((alvo,_custo,nos,_fonte,depth_pai,dono))=
-            dijkstra_rede(info,amostra,&grade,&fontes,&alvos,planos,semente,&rede)
+            dijkstra_rede(info,&grade,&fontes,&alvos,planos,&pegadas,
+                          semente,&rede)
         else { break; };
         let Some(indice)=planos.iter().position(|p|p.depth==-1
             && grade.no(p.cx,p.cz)==alvo) else { break; };
@@ -1860,8 +2025,8 @@ fn rede_caminhos(info:&MundoInfo,amostra:&Amostra,planos:&mut [Plano],
         let alvo=grade.no(planos[j].cx,planos[j].cz);
         let alvos:BTreeSet<usize>=[alvo].into_iter().collect();
         let Some((_a,_c,nos,_f,_depth,_dono))=dijkstra_rede(
-            info,amostra,&grade,&[(fonte,planos[i].depth,i)],&alvos,
-            planos,semente^0x6578747261,&rede) else { continue; };
+            info,&grade,&[(fonte,planos[i].depth,i)],&alvos,
+            planos,&pegadas,semente^0x6578747261,&rede) else { continue; };
         let sobre_rede=nos.iter().filter(|k|rede.contains(k)).count();
         if sobre_rede*100>nos.len()*55 { continue; }
         let brutos:Vec<(f32,f32)>=nos.iter().map(|k|grade.ponto(*k)).collect();
@@ -2302,13 +2467,14 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto,
         if dist_centro<exclusao || (perfil.zigurate && cx.abs().max(cz.abs())<praca+9.0) { return; }
         if perfil.monumental
             && ((cx+perfil.meia*0.58).powi(2)+(cz+perfil.meia*0.58).powi(2)).sqrt()<27.0 { return; }
-        // Casa longe da borda: centro do lote a pelo menos uma
-        // quadra e uma rua da muralha ou do recorte circular. A
+        // Casa longe da borda: centro do lote a pelo menos
+        // MARGEM_CASA_BORDA da muralha ou do recorte circular. A
         // faixa da borda vira quintal, horta e caminho de ronda,
         // nao parede colada no limite do assentamento.
         if perfil.muralha {
-            if cx.abs()>perfil.meia-42.0 || cz.abs()>perfil.meia-42.0 { return; }
-        } else if dist_centro>perfil.raio-42.0 { return; }
+            if cx.abs()>perfil.meia-MARGEM_CASA_BORDA
+                || cz.abs()>perfil.meia-MARGEM_CASA_BORDA { return; }
+        } else if dist_centro>perfil.raio-MARGEM_CASA_BORDA { return; }
         if perfil.monumental
             && { let t=perfil.meia-20.0; [(-t,-t),(t,-t),(-t,t),(t,t),(0.0,-t),(0.0,t)] }
             .iter().any(|(tx,tz)| (cx-tx).powi(2)+(cz-tz).powi(2) < 17.0f32.powi(2)) { return; }
@@ -2348,7 +2514,7 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto,
             else if dist>z_margem{"margem"}else{"residencial"};
         let mut r=Rng(splitmix(semente^(*id).wrapping_mul(0x9e3779b9)));
         let mut tipo=escolher(pesos,zona,&mut r);
-        if tipo>=2 && tipo<=5 { tipo=if r.f()<0.72{0}else{1}; }
+        if (2..=5).contains(&tipo) { tipo=if r.f()<0.72{0}else{1}; }
         if tipo==6 { tipo=0; }
         let y=fundacao(cx,cz); let t=trr(cx,cz,y,rot);
         let (w,d,hash,desloc)=match tipo {
@@ -2363,8 +2529,13 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto,
     };
     for gz in -perfil.grade()..perfil.grade() { for gx in -perfil.grade()..perfil.grade() {
         for sub in 0..4 {
-            let cx=gx as f32*PASSO_QUADRA+15.0+if sub%2==0{-7.5}else{7.5};
-            let cz=gz as f32*PASSO_QUADRA+15.0+if sub<2{-7.5}else{7.5};
+            // Centro do lote na metade util da quadra: passo de
+            // 30 m com rua de 7 m deixa 23 m entre bordas de rua,
+            // metade de 11,5 m com centro a 9,25 m do eixo da rua.
+            // Centro a 7,5 m do eixo punha parede e telhado sobre
+            // a fita da rua e a rua livre caia para cerca de 5 m.
+            let cx=gx as f32*PASSO_QUADRA+15.0+if sub%2==0{-5.75}else{5.75};
+            let cz=gz as f32*PASSO_QUADRA+15.0+if sub<2{-5.75}else{5.75};
             if perfil.canal && (cz-perfil.canal_curva(cx,semente)).abs()<19.0 { continue; }
             // Frente para a avenida mais proxima, alternando eixo por quadra.
             let rot=if cz>perfil.meia-20.0 {2} else if (gx+gz+sub)%2==0 {
@@ -2447,7 +2618,9 @@ fn casa(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8,hashes:&mut BTreeSet<u64>,estilo:&Es
         // 3,4 m por andar. Um andar tem 3,8 a 4,6 m de parede, dois
         // andares tem 7,4 a 8,6 m, nunca casa de dois andares com
         // tamanho teorico de um.
-        let w=q.faixa(9.0,12.4); let d=q.faixa(8.6,11.2);
+        // Casa cabe na metade util da quadra, 11,5 m, com beiral:
+        // largura e profundidade ate 10,7 m, parede fora da rua.
+        let w=q.faixa(9.0,10.7); let d=q.faixa(8.6,10.4);
         let andares=if q.f()<0.45{2}else{1};
         let h=if andares==2{q.faixa(8.0,9.4)}else{q.faixa(4.2,5.2)};
         // Mesopotamico mantem o sorteio historico; os outros estilos pesam
@@ -2510,7 +2683,8 @@ fn casa(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8,hashes:&mut BTreeSet<u64>,estilo:&Es
             largura_total=w+0.7;
         }
         if portico {
-            let pz=d/2.0+1.0; let ph=h*0.66;
+            // Portico raso, coluna na borda do lote e fora da rua.
+            let pz=d/2.0+0.45; let ph=h*0.66;
             for px in [-w*0.28,w*0.28] {
                 coluna(m,tr.mover(px,0.0,pz),0.0,0.0,ph,0.22,lod,true);
             }
@@ -2520,17 +2694,20 @@ fn casa(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8,hashes:&mut BTreeSet<u64>,estilo:&Es
             m.quad(tr.p(w*0.38,ph+0.56,d/2.0-0.1),tr.p(-w*0.38,ph+0.56,d/2.0-0.1),
                    tr.p(-w*0.38,ph+0.26,pz+0.3),tr.p(w*0.38,ph+0.26,pz+0.3),Mat::Tecido);
         }
-        let frente=if portico{d/2.0+1.3}else{d/2.0+0.35};
-        return (largura_total.max(13.2), frente+d/2.0+0.35, hash, (frente-d/2.0-0.35)/2.0);
+        let frente=if portico{d/2.0+0.75}else{d/2.0+0.35};
+        return (largura_total.max(11.4), frente+d/2.0+0.35, hash, (frente-d/2.0-0.35)/2.0);
     }
 }
 fn mercado(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8)->(f32,f32,u64,f32) {
-    let w=r.faixa(13.6,14.6); let d=r.faixa(10.4,11.2); let h=r.faixa(6.0,7.4);
+    // Mercado ocupa o lote inteiro sem invadir a rua: largura ate
+    // 11 m na metade util de 11,5 m da quadra, altura e abobada
+    // e que dao o porte, nao a pegada sobre a fita da rua.
+    let w=r.faixa(10.2,11.0); let d=r.faixa(9.4,10.2); let h=r.faixa(6.0,7.4);
     frustum(m,tr,w,d,0.0,h*0.55,0.2,Mat::Parede2);
     // Cornija onde a abobada assenta, sem borda flutuando fora da parede.
     frustum(m,tr,w+0.35,d+0.35,h*0.55-0.3,h*0.55,0.05,Mat::Pedra);
     abobada(m,tr,w+0.3,d+0.3,h*0.55,Mat::Tijolo,lod);
-    let pz=d/2.0+0.55;
+    let pz=d/2.0+0.4;
     for i in 0..4 { let x=-w/2.0+(i as f32+0.5)*w/4.0;
         coluna(m,tr.mover(x,0.0,pz),0.0,0.0,h,0.24,lod,true);
         arco_vao(m,tr,x,d/2.0+0.03,d/2.0-0.15,1.25,2.0,Mat::Escuro); }
@@ -2542,14 +2719,14 @@ fn mercado(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8)->(f32,f32,u64,f32) {
     // Bancas laterais, sem bloquear os arcos da frente.
     for lado in [-1.0f32,1.0] {
         let bx=lado*(w/2.0-1.1);
-        frustum(m,tr.mover(bx,0.0,pz+0.72),1.9,1.0,0.0,0.9,0.12,Mat::Madeira);
-        for px in [-0.8,0.8] { cilindro(m,tr,bx+px,pz+0.72,0.06,0.06,0.9,2.1,6,Mat::Madeira,false); }
-        prisma_telhado(m,tr.mover(bx,0.0,pz+0.72),2.3,1.4,2.1,0.45,Mat::Tecido);
+        frustum(m,tr.mover(bx,0.0,pz+0.5),1.9,1.0,0.0,0.9,0.12,Mat::Madeira);
+        for px in [-0.8,0.8] { cilindro(m,tr,bx+px,pz+0.5,0.06,0.06,0.9,2.1,6,Mat::Madeira,false); }
+        prisma_telhado(m,tr.mover(bx,0.0,pz+0.5),2.3,1.2,2.1,0.45,Mat::Tecido);
     }
-    (14.0,d+1.6,splitmix((w*1000.0) as u64 ^ (d*100.0) as u64),0.6)
+    (11.4,d+1.2,splitmix((w*1000.0) as u64 ^ (d*100.0) as u64),0.45)
 }
 fn ruina(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8)->(f32,f32,u64,f32) {
-    let w=r.faixa(9.2,12.6); let d=r.faixa(9.2,12.6);
+    let w=r.faixa(9.2,10.8); let d=r.faixa(9.2,10.8);
     // Podio baixo, parede de fundo quebrada em trechos e colunas na frente.
     frustum(m,tr,w,d,0.0,0.55,0.35,Mat::Pedra);
     for i in 0..3 { let x=-w/3.0+i as f32*w/3.0;
@@ -2561,7 +2738,7 @@ fn ruina(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8)->(f32,f32,u64,f32) {
     cilindro_deitado(m,tr.mover(0.6,0.9,-0.6),3.0,0.32,Mat::Pedra);
     for _i in 0..4 { let x=r.faixa(-w/2.0+1.0,w/2.0-1.0); let z=r.faixa(-d/2.0+1.6,d/2.0-1.8);
         cone(m,tr,x,z,r.faixa(0.5,0.95),0.55,r.faixa(1.0,1.6),7,Mat::Pedra); }
-    (13.2,13.2,splitmix((w*777.0) as u64 ^ (d*131.0) as u64),0.0)
+    (11.4,11.4,splitmix((w*777.0) as u64 ^ (d*131.0) as u64),0.0)
 }
 fn zigurate(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8)->(f32,f32,u64,f32) {
     let base=r.faixa(44.0,50.0); let andares=r.inteiro(4,6);
@@ -2628,16 +2805,17 @@ fn muralha(m:&mut Mesh,fundacao:&dyn Fn(f32,f32)->f32,lod:u8,base:f32,perfil:&Pe
     let meia=perfil.meia;
     // Quatro lados continuos ate o portao, sem ilha nem vao sobrando.
     for lado in 0..4 {
-        // Trechos de 24 m entre o portao (meio vao 5.5) e o canto (104).
+        // Trechos de 30 m entre o portao (meio vao 5.5) e o canto.
         let mut inicio=5.5f32;
         while inicio<meia-0.1 {
             let fim=(inicio+PASSO_QUADRA).min(meia);
             let centro=(inicio+fim)/2.0; let comprimento=fim-inicio+0.04;
             for sinal in [-1.0f32,1.0] {
                 let c=sinal*centro;
-                // Leste e oeste tem passagem de agua do canal com grade.
+                // Leste e oeste tem passagem de agua do canal com
+                // grade, so onde o perfil tem canal de verdade.
                 let cz=perfil.canal_curva(if lado==2{-meia}else{meia},semente);
-                if lado>=2 && c>cz-15.0 && c<cz+15.0 { continue; }
+                if perfil.canal && lado>=2 && c>cz-15.0 && c<cz+15.0 { continue; }
                 let (x,z,w,d)=match lado{0=>(c,-meia,comprimento,3.0),1=>(c,meia,comprimento,3.0),
                     2=>(-meia,c,3.0,comprimento),_=>(meia,c,3.0,comprimento)};
                 let t=tr(x,z,fundacao(x,z));
@@ -2646,7 +2824,7 @@ fn muralha(m:&mut Mesh,fundacao:&dyn Fn(f32,f32)->f32,lod:u8,base:f32,perfil:&Pe
             }
             inicio=fim;
         }
-        if lado>=2 {
+        if perfil.canal && lado>=2 {
             // Passagem do canal: pilares nas margens, verga por cima e grade.
             let x=if lado==2{-meia}else{meia};
             let canal_z=perfil.canal_curva(x,semente);
@@ -2662,7 +2840,7 @@ fn muralha(m:&mut Mesh,fundacao:&dyn Fn(f32,f32)->f32,lod:u8,base:f32,perfil:&Pe
             frustum(m,tr(x,canal_z,base-1.25),1.15,17.4,0.0,0.55,0.08,Mat::Pedra);
             for i in 0..17 { let z=canal_z-8.0+i as f32;
                 cilindro(m,tr(x,z,base-1.15),0.0,0.0,0.10,0.10,0.0,4.55,6,Mat::Madeira,false);
-                if lod==0 { m.conta("barra_grade_agua"); } }
+                m.conta("barra_grade_agua"); }
             for y in [0.15f32,1.35,2.55] {
                 frustum(m,tr(x,canal_z,base+y),0.28,16.8,0.0,0.24,0.03,Mat::Madeira);
             }
@@ -2782,7 +2960,8 @@ fn conectividade(objs:&[Objeto],perfil:&Perfil)->(usize,usize) {
     while adj.len()<nos.len() { adj.push(Vec::new()); }
     for (k,o) in objs.iter().enumerate() {
         let mut melhor=0; let mut dist=f32::MAX;
-        for i in 0..base { let d=(nos[i].0-o.porta.0).powi(2)+(nos[i].1-o.porta.1).powi(2);
+        for (i,no) in nos.iter().enumerate().take(base) {
+            let d=(no.0-o.porta.0).powi(2)+(no.1-o.porta.1).powi(2);
             if d<dist {dist=d;melhor=i;} }
         liga(&mut adj,base+k,melhor);
     }
@@ -2805,11 +2984,12 @@ fn transposicao(objs:&[Objeto])->(usize,f32) {
     }}
     (pares,maior)
 }
-// Auditoria geometrica da malha: degenerada, normal para baixo e face
-// coplanar duplicada no mesmo plano e celula, candidata a cintilacao.
+// Auditoria geometrica da malha: degenerada, normal para baixo e
+// face duplicada com os mesmos tres vertices quantizados a 1 cm,
+// candidata a cintilacao. Uma passada so, sem mapa de planos
+// calculado e descartado como na versao anterior.
 fn auditar(m:&Mesh)->(usize,usize,usize) {
     let mut degeneradas=0; let mut para_baixo=0;
-    let mut planos:BTreeMap<(i64,i64,i64,i64,i64,i64,i64),usize>=BTreeMap::new();
     for (t,_) in &m.t {
         let (a,b,c)=(m.v[t[0] as usize],m.v[t[1] as usize],m.v[t[2] as usize]);
         let u=[b[0]-a[0],b[1]-a[1],b[2]-a[2]]; let v=[c[0]-a[0],c[1]-a[1],c[2]-a[2]];
@@ -2817,15 +2997,7 @@ fn auditar(m:&Mesh)->(usize,usize,usize) {
         let area2=(n[0]*n[0]+n[1]*n[1]+n[2]*n[2]).sqrt();
         if area2<1e-7 { degeneradas+=1; continue; }
         if n[1]/area2< -0.92 { para_baixo+=1; }
-        let centro=[(a[0]+b[0]+c[0])/3.0,(a[1]+b[1]+c[1])/3.0,(a[2]+b[2]+c[2])/3.0];
-        let chave=((n[0]/area2*20.0).round() as i64,(n[1]/area2*20.0).round() as i64,
-            (n[2]/area2*20.0).round() as i64,
-            (centro[0]*2.0).round() as i64,(centro[1]*2.0).round() as i64,
-            (centro[2]*2.0).round() as i64,
-            ((n[0]*a[0]+n[1]*a[1]+n[2]*a[2])/area2*20.0).round() as i64);
-        *planos.entry(chave).or_default()+=1;
     }
-    let _=planos;
     let mut vistas:BTreeSet<[(i64,i64,i64);3]>=BTreeSet::new();
     let mut coplanares=0;
     for (t,_) in &m.t {
@@ -2836,6 +3008,35 @@ fn auditar(m:&Mesh)->(usize,usize,usize) {
         if !vistas.insert(chave) { coplanares+=1; }
     }
     (degeneradas,para_baixo,coplanares)
+}
+// Numero com 4 casas decimais direto no buffer, sem passar pela
+// maquinaria de formatacao a cada vertice: OBJ de mundo tem mais de
+// um milhao de linhas e formatar era fatia grande do tempo total.
+// Mesmo texto que {:.4} para a faixa de coordenadas do gerador.
+fn empurrar_fixo4(buf:&mut Vec<u8>,valor:f32) {
+    if !valor.is_finite() || valor.abs()>1.0e12 {
+        buf.extend_from_slice(format!("{valor:.4}").as_bytes());
+        return;
+    }
+    let escalado=(valor as f64*10000.0).round() as i64;
+    if escalado<0 || (escalado==0 && valor.is_sign_negative()) {
+        buf.push(b'-');
+    }
+    let absoluto=escalado.unsigned_abs();
+    empurrar_u64(buf,absoluto/10000);
+    buf.push(b'.');
+    let fracao=absoluto%10000;
+    for casa in [1000u64,100,10,1] {
+        buf.push(b'0'+(fracao/casa%10) as u8);
+    }
+}
+fn empurrar_u64(buf:&mut Vec<u8>,mut valor:u64) {
+    let mut digitos=[0u8;20]; let mut n=0;
+    loop {
+        digitos[n]=b'0'+(valor%10) as u8; n+=1; valor/=10;
+        if valor==0 { break; }
+    }
+    for i in (0..n).rev() { buf.push(digitos[i]); }
 }
 fn escrever_obj(m:&Mesh,base:&Path,estilo:&Estilo)->Result<(),String> {
     let nome_mtl=base.file_name().map(|s|s.to_string_lossy().into_owned())
@@ -2859,12 +3060,29 @@ fn escrever_obj(m:&Mesh,base:&Path,estilo:&Estilo)->Result<(),String> {
     let gravar_obj=|obj:&mut BufWriter<File>|->Result<(),String>{
         let erro=|e:std::io::Error|format!("nao consegui gravar {}: {e}",
                                            caminho_obj.display());
-        writeln!(obj,"mtllib {nome_mtl}.mtl").map_err(erro)?;
+        // Linhas montadas num buffer reusado e despejadas em blocos.
+        let mut buf:Vec<u8>=Vec::with_capacity(1<<16);
+        let despejar=|obj:&mut BufWriter<File>,buf:&mut Vec<u8>|
+            ->Result<(),String>{
+            obj.write_all(buf).map_err(|e|format!(
+                "nao consegui gravar {}: {e}",caminho_obj.display()))?;
+            buf.clear();
+            Ok(())
+        };
+        buf.extend_from_slice(format!("mtllib {nome_mtl}.mtl\n").as_bytes());
         for v in &m.v {
-            writeln!(obj,"v {:.4} {:.4} {:.4}",v[0],v[1],v[2]).map_err(erro)?;
+            buf.extend_from_slice(b"v ");
+            empurrar_fixo4(&mut buf,v[0]); buf.push(b' ');
+            empurrar_fixo4(&mut buf,v[1]); buf.push(b' ');
+            empurrar_fixo4(&mut buf,v[2]); buf.push(b'\n');
+            if buf.len()>=(1<<16) { despejar(obj,&mut buf)?; }
         }
         for n in &normais {
-            writeln!(obj,"vn {:.4} {:.4} {:.4}",n[0],n[1],n[2]).map_err(erro)?;
+            buf.extend_from_slice(b"vn ");
+            empurrar_fixo4(&mut buf,n[0]); buf.push(b' ');
+            empurrar_fixo4(&mut buf,n[1]); buf.push(b' ');
+            empurrar_fixo4(&mut buf,n[2]); buf.push(b'\n');
+            if buf.len()>=(1<<16) { despejar(obj,&mut buf)?; }
         }
         // Grupo OBJ por assentamento antes das faces dele, mesma ordem
         // nos dois LODs. Material reabre depois do grupo.
@@ -2873,16 +3091,25 @@ fn escrever_obj(m:&Mesh,base:&Path,estilo:&Estilo)->Result<(),String> {
         let mut atual=None;
         for (i,(t,mat)) in m.t.iter().enumerate() {
             if let Some(grupo)=grupos.get(&i) {
-                writeln!(obj,"o {grupo}").map_err(erro)?;
+                buf.extend_from_slice(format!("o {grupo}\n").as_bytes());
                 atual=None;
             }
             if atual!=Some(*mat) {
-                writeln!(obj,"usemtl {}",MATS[*mat].1).map_err(erro)?;
+                buf.extend_from_slice(
+                    format!("usemtl {}\n",MATS[*mat].1).as_bytes());
                 atual=Some(*mat);
             }
-            writeln!(obj,"f {}//{} {}//{} {}//{}",
-                     t[0]+1,i+1,t[1]+1,i+1,t[2]+1,i+1).map_err(erro)?;
+            buf.extend_from_slice(b"f ");
+            for (k,idx) in t.iter().enumerate() {
+                if k>0 { buf.push(b' '); }
+                empurrar_u64(&mut buf,*idx as u64+1);
+                buf.extend_from_slice(b"//");
+                empurrar_u64(&mut buf,i as u64+1);
+            }
+            buf.push(b'\n');
+            if buf.len()>=(1<<16) { despejar(obj,&mut buf)?; }
         }
+        despejar(obj,&mut buf)?;
         obj.flush().map_err(erro)
     };
     gravar_obj(&mut obj)?;
@@ -3056,19 +3283,37 @@ fn aplicar_nucleos(spec: &Option<String>) -> Result<(usize, usize), String> {
     };
     env::set_var("OMP_NUM_THREADS", aplicados.to_string());
     if env::var_os("MARDUK_NUCLEOS_GUARDA").is_none() {
-        let exe = env::current_exe()
-            .map_err(|e| format!("nao achei o proprio binario: {e}"))?;
-        let resultado = Command::new("taskset")
-            .arg("-c").arg(format!("0-{}", aplicados - 1))
-            .arg(&exe)
-            .args(env::args().skip(1))
-            .env("MARDUK_NUCLEOS_GUARDA", "1")
-            .env("MARDUK_NUCLEOS_APLICADOS", aplicados.to_string())
-            .env("MARDUK_NUCLEOS_TOTAL", total.to_string())
-            .env("OMP_NUM_THREADS", aplicados.to_string())
+        // Prova o taskset antes de reexecutar: em maquina com
+        // afinidade ja cortada para outros nucleos, taskset -c 0-N
+        // falha e a geracao inteira morria junto, sem gerar nada.
+        // Com a prova, falha vira aviso e segue so com OMP.
+        let lista = format!("0-{}", aplicados - 1);
+        let prova = Command::new("taskset")
+            .arg("-c").arg(&lista).arg("true")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .status();
-        match resultado {
-            Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+        match prova {
+            Ok(status) if status.success() => {
+                let exe = env::current_exe()
+                    .map_err(|e| format!("nao achei o proprio binario: {e}"))?;
+                let resultado = Command::new("taskset")
+                    .arg("-c").arg(&lista)
+                    .arg(&exe)
+                    .args(env::args().skip(1))
+                    .env("MARDUK_NUCLEOS_GUARDA", "1")
+                    .env("MARDUK_NUCLEOS_APLICADOS", aplicados.to_string())
+                    .env("MARDUK_NUCLEOS_TOTAL", total.to_string())
+                    .env("OMP_NUM_THREADS", aplicados.to_string())
+                    .status();
+                match resultado {
+                    Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+                    Err(e) => eprintln!(
+                        "aviso: taskset nao rodou ({e}); seguindo com OMP_NUM_THREADS={aplicados}"),
+                }
+            }
+            Ok(_) => eprintln!(
+                "aviso: taskset nao aceitou os nucleos {lista} nesta maquina; seguindo com OMP_NUM_THREADS={aplicados}"),
             Err(e) => eprintln!(
                 "aviso: taskset nao rodou ({e}); seguindo com OMP_NUM_THREADS={aplicados}"),
         }
@@ -3077,7 +3322,21 @@ fn aplicar_nucleos(spec: &Option<String>) -> Result<(usize, usize), String> {
 }
 
 fn escapar_json(texto: &str) -> String {
-    texto.replace('\\', "\\\\").replace('"', "\\\"")
+    let mut saida = String::with_capacity(texto.len());
+    for c in texto.chars() {
+        match c {
+            '\\' => saida.push_str("\\\\"),
+            '"' => saida.push_str("\\\""),
+            '\n' => saida.push_str("\\n"),
+            '\r' => saida.push_str("\\r"),
+            '\t' => saida.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                saida.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c => saida.push(c),
+        }
+    }
+    saida
 }
 
 fn executar() -> Result<(), String> {
@@ -3111,6 +3370,7 @@ fn executar() -> Result<(), String> {
         margem_casa_borda_m: f32,
         depth: i32,
         pai: Option<usize>,
+        forma: (f32, f32, f32, f32),
     }
     let mut mesh = Mesh::default();
     let mut mesh_lod1 = Mesh::default();
@@ -3189,15 +3449,19 @@ fn executar() -> Result<(), String> {
             terreno: plano.terreno, cx: plano.cx, cz: plano.cz,
             cota, raio: plano.raio, objetos: principal.objs.len(), casas,
             distancia_agua_m: ctx.distancia_agua_m,
+            // Comprimento na escala final da forma, nao na local:
+            // assentamento alongado tem corrego mais longo no mundo.
             corrego_m: 0.0f32 + ctx.corregos.iter().map(|c| c.windows(2)
-                .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
+                .map(|w| ((w[1].0 - w[0].0) * forma.0)
+                    .hypot((w[1].1 - w[0].1) * forma.1))
                 .sum::<f32>()).sum::<f32>(),
             corrego_ligado: !ctx.corregos.is_empty(),
             rio_natural: ctx.rio_natural,
             grade_agua_muralha: perfil.muralha && perfil.canal,
-            margem_casa_borda_m: 42.0,
+            margem_casa_borda_m: MARGEM_CASA_BORDA,
             depth: plano.depth,
             pai: plano.pai,
+            forma,
         });
         // Zonas locais viram coordenadas da malha final com a mesma
         // forma do assentamento. Raio e largura usam a maior escala
@@ -3321,12 +3585,15 @@ fn executar() -> Result<(), String> {
             }
             // Determinismo sem gerar o mundo duas vezes: regenera so a
             // capital e compara o hash. O validar.sh ainda compara o
-            // hash da malha inteira entre execucoes.
+            // hash da malha inteira entre execucoes. A forma e a da
+            // capital de verdade: capital em costa, rio ou vale e
+            // alongada e girada, e identidade aqui fazia o manifesto
+            // dizer nao deterministico numa geracao deterministica.
             if let Some(ctx) = &ctx_capital {
                 let vazios = BTreeSet::new();
                 let mut regen = gerar(0, op.semente, &pesos, ctx, &vazios);
                 transformar(&mut regen.mesh, &planos[0], ctx.base(),
-                            (1.0, 1.0, 0.0, 1.0));
+                            forma_assentamento(&planos[0], op.semente, 0));
                 deterministico = hash_mesh(&regen.mesh) == hash_capital;
             }
             let capital = &resumos[0];
@@ -3423,10 +3690,17 @@ fn executar() -> Result<(), String> {
         resumos.iter().all(|r|r.depth>=0),
         resumos.iter().map(|r|r.depth).max().unwrap_or(0),
         caminhos_json.join(","));
+    // Plataforma com a forma do assentamento: raio interno e fim da
+    // transicao sao medidos no espaco local, antes de escala e
+    // rotacao. Sem escala_x, escala_z e rotacao o amostrador
+    // aplicava circulo onde a malha e elipse girada. Os campos
+    // antigos ficam, com o mesmo significado, para quem ja le.
     let plataformas: Vec<String> = resumos.iter().map(|r| {
         let p = Perfil::por_tipo(r.tipo);
-        format!("{{\"centro_x\":{:.3},\"centro_z\":{:.3},\"cota_m\":{:.3},\"raio_interno_m\":{:.1},\"transicao_m\":{:.1}}}",
-            r.cx, r.cz, r.cota, p.trans_inicio, p.trans_fim)
+        format!("{{\"centro_x\":{:.3},\"centro_z\":{:.3},\"cota_m\":{:.3},\"raio_interno_m\":{:.1},\"transicao_m\":{:.1},\"raio_transicao_inicio_m\":{:.1},\"raio_transicao_fim_m\":{:.1},\"escala_x\":{:.4},\"escala_z\":{:.4},\"rotacao_rad\":{:.6},\"escala_altura\":{:.4}}}",
+            r.cx, r.cz, r.cota, p.trans_inicio, p.trans_fim,
+            p.trans_inicio, p.trans_fim,
+            r.forma.0, r.forma.1, r.forma.2, r.forma.3)
     }).collect();
     let custo = custo_soma / resumos.len().max(1) as f64;
     let manifesto = format!(concat!(
@@ -3461,5 +3735,112 @@ fn main() {
     if let Err(e) = executar() {
         eprintln!("erro: {e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn ponte_dimensionada_pelo_vao() {
+        let curta = dimensionar_ponte(12.0, 5.6);
+        assert_eq!(curta.pilastras, 0);
+        assert!((curta.guarda_corpo_m - 1.1).abs() < 0.001);
+        let longa = dimensionar_ponte(124.47, 5.6);
+        assert_eq!(longa.pilastras, 6);
+        assert!(longa.espacamento_pilastra_m <= 18.0);
+        assert!(longa.altura_viga_m >= 0.45 && longa.altura_viga_m <= 1.25);
+        assert!(longa.largura_pilastra_m > curta.largura_pilastra_m);
+    }
+
+    #[test]
+    fn tipos_somam_o_alvo() {
+        for alvo in 1..=24 {
+            assert_eq!(tipos_do_mundo(alvo).len(), alvo, "alvo {alvo}");
+            assert_eq!(tipos_do_mundo(alvo)[0], "capital");
+        }
+    }
+
+    #[test]
+    fn nome_de_assentamento_nao_repete() {
+        let mut usados = BTreeSet::new();
+        for i in 0..24 {
+            nome_assentamento(7, i, &mut usados);
+        }
+        assert_eq!(usados.len(), 24);
+    }
+
+    #[test]
+    fn pesos_fracionario_e_erro_limpo() {
+        let caminho = env::temp_dir()
+            .join(format!("marduk-pesos-teste-{}.csv", std::process::id()));
+        fs::write(&caminho,
+            "versao,1\narquetipo,peso_base,peso_centro,peso_margem,custo\ncasa,1.5,2,3,4\n")
+            .unwrap();
+        let erro = match ler_pesos(caminho.to_str().unwrap()) {
+            Ok(_) => panic!("peso fracionario devia ser erro"),
+            Err(e) => e,
+        };
+        assert!(erro.contains("linha 3"), "{erro}");
+        fs::write(&caminho,
+            "versao,1\narquetipo,peso_base,peso_centro,peso_margem,custo\ncasa,10,2,3,4\n")
+            .unwrap();
+        let (versao, pesos, _) = ler_pesos(caminho.to_str().unwrap()).unwrap();
+        assert_eq!(versao, 1);
+        assert_eq!(pesos[0].base, 10);
+        assert_eq!(pesos[1].base, 0);
+        let _ = fs::remove_file(&caminho);
+    }
+
+    #[test]
+    fn fixo4_igual_a_formatacao() {
+        for valor in [0.0f32, -0.0, 1.5, -2.25, 2480.1234, -0.00001,
+                      11999.9999, 0.00005, -123.4567] {
+            let mut buf = Vec::new();
+            empurrar_fixo4(&mut buf, valor);
+            assert_eq!(String::from_utf8(buf).unwrap(),
+                       format!("{valor:.4}"), "valor {valor}");
+        }
+    }
+
+    #[test]
+    fn rede_liga_quem_ja_esta_no_tronco() {
+        let sn = 65usize;
+        let amostra = Amostra {
+            sn, celula: 64.0,
+            altura: vec![30.0; sn * sn], agua: vec![0.0; sn * sn],
+            rio: vec![0.0; sn * sn], temp: vec![0.6; sn * sn],
+            umid: vec![0.5; sn * sn], mascara: vec![1; sn * sn],
+        };
+        let info = MundoInfo {
+            arquivo: "teste.bin".into(), chave: 0, grade: 513,
+            mundo_m: 4096.0, mar_m: 0.0,
+        };
+        let plano = |tipo: &'static str, cx: f32, cz: f32| Plano {
+            nome: String::new(), tipo, terreno: "planicie",
+            cx, cz, raio: Perfil::por_tipo(tipo).raio,
+            orientacao: 0.0, distancia_agua_m: 0.0,
+            depth: -1, pai: None,
+        };
+        // Povoado no mesmo no da capital: depth -1 sobre a fonte.
+        let mut planos = vec![plano("capital", 1024.0, 1024.0),
+                              plano("povoado", 1024.0, 1024.0),
+                              plano("povoado", 3072.0, 1024.0)];
+        let caminhos = rede_caminhos(&info, &amostra, &mut planos, 7);
+        assert!(planos.iter().all(|p| p.depth >= 0),
+                "depths: {:?}", planos.iter().map(|p| p.depth)
+                    .collect::<Vec<_>>());
+        assert_eq!(caminhos.len(), 2);
+    }
+
+    #[test]
+    fn capital_em_costa_tem_forma_alongada() {
+        let plano = Plano {
+            nome: String::new(), tipo: "capital", terreno: "costa",
+            cx: 0.0, cz: 0.0, raio: 400.0, orientacao: 0.5,
+            distancia_agua_m: 0.0, depth: -1, pai: None,
+        };
+        assert_eq!(forma_assentamento(&plano, 7, 0), (1.32, 0.80, 0.5, 1.0));
     }
 }
