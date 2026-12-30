@@ -145,7 +145,8 @@ e a estrada do portao segue o terreno.
 
 ## Assentamentos no mundo do Enki
 
-Com `--bin`, o mundo entra amostrado em no maximo 1024 por lado, lido
+Com `--bin`, o mundo entra amostrado pelo perfil de hardware, de
+256 por lado no minimo a 1024 no alto, lido
 por seek de linha dos cinco campos planares e da mascara, sem carregar
 o arquivo inteiro. O `raster_custo` do Fortran roda na grade amostrada
 inteira e o custo medio da janela entra na nota de cada candidato, ao
@@ -222,12 +223,25 @@ entao a cidade local da semente 7 nao mudou com a chegada dos estilos.
 `--nucleos` aceita fracao do total, todos ou numero direto. Com a opcao
 dada, o processo prova o `taskset` antes e so se reexecuta sob ele se
 a prova passar, com guarda no ambiente para nao reexecutar em loop;
-se a afinidade da maquina nao deixar, avisa e segue so com
-`OMP_NUM_THREADS`, que acompanha para o Fortran. Os
-numeros originais viajam no ambiente, porque depois do corte de
-afinidade a maquina parece menor. O manifesto registra aplicados e
-total. A geracao em si continua deterministica com qualquer numero de
-nucleos: RNG por objeto nao depende de ordem nem de paralelismo.
+se a afinidade da maquina nao deixar, ou se nao houver `taskset`
+como no Solaris, avisa e segue so com `OMP_NUM_THREADS`, que
+acompanha para o Fortran. Os numeros originais viajam no ambiente,
+porque depois do corte de afinidade a maquina parece menor. O
+manifesto registra aplicados e total. A geracao em si continua
+deterministica com qualquer numero de nucleos: RNG por objeto nao
+depende de ordem nem de paralelismo.
+
+## Hardware adaptativo
+
+Perfil `minimo`, `baixo`, `medio` e `alto`, com deteccao automatica
+e precedencia de CLI sobre ambiente, corta amostra do mundo, passo
+do retalho, grade da rede, assentamentos planejados, orcamento de
+objetos, threads, preview e heap do Java. Capital nunca e cortada e
+estouro vai declarado no manifesto. Lote nasce em malha temporaria
+e so entra se a pegada declarada nao transpoe objeto ja posto, para
+a garantia de transposicao zero nao depender de rejeicao de terreno
+nem de perfil. Tabela completa, fallbacks e endian em
+`docs/HARDWARE.md`.
 
 ## LOD
 

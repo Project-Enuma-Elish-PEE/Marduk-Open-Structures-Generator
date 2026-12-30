@@ -21,22 +21,148 @@ import javax.swing.plaf.metal.MetalLookAndFeel;
  * modo costas; a interface completa do Marduk reusa carregar e render.
  */
 public class PreviewEditor {
-    record Tri(int a, int b, int c, Color cor) {}
+    // ---------- perfil de hardware ----------
+    // CPU-only, do EeePC 701 ao ThinkPad P, passando por SPARC.
+    // Fonte Java 8 de proposito: JDK antigo de SPARC Solaris e
+    // build 32 bits de netbook nao tem record, List.of nem
+    // Files.readString. Perfil vem de -Dmarduk.perfil, da variavel
+    // MARDUK_PERFIL, ou da deteccao por heap maximo, nucleos e
+    // arquitetura. Os mesmos nomes e tetos do motor Rust.
+    static class Hardware {
+        final String nome;
+        final int previewLargura;
+        final int previewAltura;
+        final int mapaLado;
+        final int amostraMapa;
+        final int threads;
+        final int heapMib;
 
+        Hardware(String nome, int previewLargura, int previewAltura,
+                 int mapaLado, int amostraMapa, int tetoThreads,
+                 int heapMib) {
+            this.nome = nome;
+            this.previewLargura = previewLargura;
+            this.previewAltura = previewAltura;
+            this.mapaLado = mapaLado;
+            this.amostraMapa = amostraMapa;
+            int nucleos = Math.max(1,
+                    Runtime.getRuntime().availableProcessors());
+            this.threads = Math.max(1, Math.min(tetoThreads, nucleos));
+            this.heapMib = heapMib;
+        }
+    }
+
+    static Hardware hardwareCache;
+
+    static Hardware hardware() {
+        if (hardwareCache == null) {
+            String pedido = System.getProperty("marduk.perfil");
+            if (pedido == null || pedido.trim().isEmpty()) {
+                pedido = System.getenv("MARDUK_PERFIL");
+            }
+            hardwareCache = hardwarePorNome(pedido);
+        }
+        return hardwareCache;
+    }
+
+    static Hardware hardwarePorNome(String pedido) {
+        String nome = pedido == null ? "auto"
+                : pedido.trim().toLowerCase(Locale.ROOT);
+        if (nome.equals("eeepc") || nome.equals("netbook")
+                || nome.equals("sparc-antigo")) {
+            nome = "minimo";
+        } else if (nome.equals("workstation")
+                || nome.equals("thinkpad-p")) {
+            nome = "alto";
+        }
+        if (nome.equals("auto") || nome.isEmpty()) {
+            long heapMib = Runtime.getRuntime().maxMemory()
+                    / (1024L * 1024L);
+            String arch = System.getProperty("os.arch", "");
+            int nucleos = Runtime.getRuntime().availableProcessors();
+            if (heapMib <= 128 || (nucleos <= 1 && heapMib <= 192)) {
+                nome = "minimo";
+            } else if (heapMib <= 256) {
+                nome = "baixo";
+            } else if (heapMib <= 640
+                    || arch.toLowerCase(Locale.ROOT).startsWith("sparc")) {
+                nome = "medio";
+            } else {
+                nome = "alto";
+            }
+        }
+        if (nome.equals("minimo")) {
+            return new Hardware("minimo", 640, 400, 512, 256, 1, 96);
+        }
+        if (nome.equals("baixo")) {
+            return new Hardware("baixo", 800, 500, 640, 384, 2, 160);
+        }
+        if (nome.equals("medio")) {
+            return new Hardware("medio", 1100, 825, 800, 512, 4, 256);
+        }
+        return new Hardware("alto", 1400, 1050, 1000, 640, 32, 512);
+    }
+
+    /** Tamanho de janela que cabe na tela e no perfil: EeePC tem
+     * 800x480, janela minima de 980x640 nao abre nele. */
+    static Dimension tamanhoJanela(int largura, int altura,
+                                   int minimaLargura, int minimaAltura) {
+        Hardware hw = hardware();
+        if (hw.nome.equals("minimo")) {
+            largura = Math.min(largura, 800);
+            altura = Math.min(altura, 480);
+            minimaLargura = Math.min(minimaLargura, 760);
+            minimaAltura = Math.min(minimaAltura, 440);
+        }
+        try {
+            if (!GraphicsEnvironment.isHeadless()) {
+                Dimension tela = Toolkit.getDefaultToolkit()
+                        .getScreenSize();
+                largura = Math.min(largura, Math.max(320, tela.width - 16));
+                altura = Math.min(altura, Math.max(240, tela.height - 48));
+                minimaLargura = Math.min(minimaLargura, largura);
+                minimaAltura = Math.min(minimaAltura, altura);
+            }
+        } catch (RuntimeException ex) {
+            // Sem tela legivel, vale o teto do perfil.
+        }
+        return new Dimension(Math.max(minimaLargura, largura),
+                Math.max(minimaAltura, altura));
+    }
+
+    static String lerTexto(Path arquivo) throws IOException {
+        return new String(Files.readAllBytes(arquivo), "UTF-8");
+    }
+
+    static void gravarTexto(Path arquivo, String texto) throws IOException {
+        Files.write(arquivo, texto.getBytes("UTF-8"));
+    }
+
+    // Malha em arrays primitivos empacotados: vertice e 3 floats,
+    // triangulo e 3 indices e 1 cor. Lista de double[] e record por
+    // triangulo custava objeto por vertice e por face, dezenas de
+    // MiB a toa em cidade de mundo grande e em maquina pequena.
     static final Object TRAVA = new Object();
-    static List<double[]> vertices = new ArrayList<>();
-    static List<Tri> tris = new ArrayList<>();
+    static float[] vertices = new float[0];
+    static int totalVertices = 0;
+    static int[] trisIndices = new int[0];
+    static int[] trisCores = new int[0];
+    static int totalTris = 0;
+    // So para o autoteste comparar serial com paralelo.
+    static int threadsPreviewForcadas = 0;
+
+    static int totalTris() {
+        return totalTris;
+    }
 
     static double zoom = 1.0;
-    // Auditoria visual: azimute em graus, centro do mundo, modo costas pinta
-    // face com normal virada para longe da camera de magenta.
     static double angulo = 0, centroX = 0, centroZ = 0, centroY = 0;
     static double extensaoX = 320, extensaoZ = 320, extensaoY = 40;
     static boolean modoCostas = false;
 
     // ---------- carga OBJ/MTL ----------
     static void carregar(Path obj, Path mtl) throws Exception {
-        Map<String, Color> mats = new HashMap<>();
+        Map<String, Color> mats = new HashMap<String, Color>();
         String atual = null;
         try (BufferedReader leitor = Files.newBufferedReader(mtl)) {
             String linha;
@@ -64,8 +190,11 @@ public class PreviewEditor {
                 }
             }
         }
-        List<double[]> novosVertices = new ArrayList<>();
-        List<Tri> novosTris = new ArrayList<>();
+        float[] novosVertices = new float[3 * 1024];
+        int nVertices = 0;
+        int[] novosIndices = new int[3 * 1024];
+        int[] novasCores = new int[1024];
+        int nTris = 0;
         Color cor = Color.GRAY;
         try (BufferedReader leitor = Files.newBufferedReader(obj)) {
             String linha;
@@ -77,27 +206,40 @@ public class PreviewEditor {
                 String[] p = texto.split("\\s+");
                 try {
                     if (p.length >= 4 && p[0].equals("v")) {
-                        double[] vertice = {
-                                Double.parseDouble(p[1]),
-                                Double.parseDouble(p[2]),
-                                Double.parseDouble(p[3])};
-                        if (!Double.isFinite(vertice[0])
-                                || !Double.isFinite(vertice[1])
-                                || !Double.isFinite(vertice[2])) {
+                        double x = Double.parseDouble(p[1]);
+                        double y = Double.parseDouble(p[2]);
+                        double z = Double.parseDouble(p[3]);
+                        if (!Double.isFinite(x) || !Double.isFinite(y)
+                                || !Double.isFinite(z)) {
                             throw new IllegalArgumentException(
                                     "vertice nao finito");
                         }
-                        novosVertices.add(vertice);
+                        if ((nVertices + 1) * 3 > novosVertices.length) {
+                            novosVertices = Arrays.copyOf(novosVertices,
+                                    novosVertices.length * 2);
+                        }
+                        novosVertices[nVertices * 3] = (float) x;
+                        novosVertices[nVertices * 3 + 1] = (float) y;
+                        novosVertices[nVertices * 3 + 2] = (float) z;
+                        nVertices++;
                     } else if (p.length == 2 && p[0].equals("usemtl")) {
                         cor = mats.getOrDefault(p[1], Color.GRAY);
                     } else if (p.length >= 4 && p[0].equals("f")) {
-                        // Leque: quad e poligono viram triangulos, indice
-                        // negativo conta do fim, como manda o OBJ.
-                        int primeiro = indice(p[1], novosVertices.size());
+                        int primeiro = indice(p[1], nVertices);
                         for (int k = 2; k + 1 < p.length; k++) {
-                            novosTris.add(new Tri(primeiro,
-                                    indice(p[k], novosVertices.size()),
-                                    indice(p[k + 1], novosVertices.size()), cor));
+                            if ((nTris + 1) * 3 > novosIndices.length) {
+                                novosIndices = Arrays.copyOf(novosIndices,
+                                        novosIndices.length * 2);
+                                novasCores = Arrays.copyOf(novasCores,
+                                        novasCores.length * 2);
+                            }
+                            novosIndices[nTris * 3] = primeiro;
+                            novosIndices[nTris * 3 + 1] =
+                                    indice(p[k], nVertices);
+                            novosIndices[nTris * 3 + 2] =
+                                    indice(p[k + 1], nVertices);
+                            novasCores[nTris] = cor.getRGB();
+                            nTris++;
                         }
                     }
                 } catch (RuntimeException ex) {
@@ -106,17 +248,18 @@ public class PreviewEditor {
                 }
             }
         }
-        // Auto-centro pelo bbox: cidade em coordenadas do mundo Enki, com
-        // centro a quilometros da origem, cai no meio da tela igual a local.
         double novoCentroX = 0, novoCentroZ = 0, novoCentroY = 0;
         double novaExtensaoX = 320, novaExtensaoZ = 320, novaExtensaoY = 40;
-        if (!novosVertices.isEmpty()) {
+        if (nVertices > 0) {
             double minx = 1e18, maxx = -1e18, miny = 1e18, maxy = -1e18;
             double minz = 1e18, maxz = -1e18;
-            for (double[] v : novosVertices) {
-                minx = Math.min(minx, v[0]); maxx = Math.max(maxx, v[0]);
-                miny = Math.min(miny, v[1]); maxy = Math.max(maxy, v[1]);
-                minz = Math.min(minz, v[2]); maxz = Math.max(maxz, v[2]);
+            for (int i = 0; i < nVertices; i++) {
+                double x = novosVertices[i * 3];
+                double y = novosVertices[i * 3 + 1];
+                double z = novosVertices[i * 3 + 2];
+                minx = Math.min(minx, x); maxx = Math.max(maxx, x);
+                miny = Math.min(miny, y); maxy = Math.max(maxy, y);
+                minz = Math.min(minz, z); maxz = Math.max(maxz, z);
             }
             novoCentroX = (minx + maxx) / 2;
             novoCentroZ = (minz + maxz) / 2;
@@ -126,8 +269,11 @@ public class PreviewEditor {
             novaExtensaoY = Math.max(1, maxy - miny);
         }
         synchronized (TRAVA) {
-            vertices = novosVertices;
-            tris = novosTris;
+            vertices = Arrays.copyOf(novosVertices, nVertices * 3);
+            totalVertices = nVertices;
+            trisIndices = Arrays.copyOf(novosIndices, nTris * 3);
+            trisCores = Arrays.copyOf(novasCores, nTris);
+            totalTris = nTris;
             centroX = novoCentroX;
             centroZ = novoCentroZ;
             centroY = novoCentroY;
@@ -152,6 +298,23 @@ public class PreviewEditor {
     }
 
     // ---------- render isometrico ----------
+    // Rasterizador de CPU com z-buffer float. Em perfil com thread
+    // sobrando, faixas horizontais exclusivas pintam em paralelo:
+    // cada pixel tem um dono so e a ordem dos triangulos por pixel
+    // nao muda, entao o resultado e identico ao serial.
+    static class Cena {
+        int largura;
+        int altura;
+        int[] pixels;
+        float[] zbuf;
+        float[] telaX;
+        float[] telaY;
+        float[] telaZ;
+        float[] mundoX;
+        float[] mundoY;
+        float[] mundoZ;
+    }
+
     static BufferedImage render(int largura, int altura) {
         synchronized (TRAVA) {
             return renderTravado(largura, altura);
@@ -163,67 +326,115 @@ public class PreviewEditor {
                 largura, altura, BufferedImage.TYPE_INT_RGB);
         int[] pixels = ((DataBufferInt) img.getRaster().getDataBuffer()).getData();
         Arrays.fill(pixels, new Color(135, 205, 245).getRGB());
-        if (tris.isEmpty() || vertices.isEmpty()) return img;
-        double[] zbuf = new double[largura * altura];
-        Arrays.fill(zbuf, -1e18);
-        // Escala pela extensao real projetada, nao por tamanho fixo: a
-        // cidade inteira cabe na tela em coordenada local ou do mundo.
+        if (totalTris == 0 || totalVertices == 0) return img;
+        Cena cena = new Cena();
+        cena.largura = largura;
+        cena.altura = altura;
+        cena.pixels = pixels;
+        cena.zbuf = new float[largura * altura];
+        Arrays.fill(cena.zbuf, -1e18f);
         double projLargura = (extensaoX + extensaoZ) * 0.866 + 16;
         double projAltura = (extensaoX + extensaoZ) * 0.5 + extensaoY + 16;
         double escala = Math.min(largura / projLargura, altura / projAltura) * zoom;
-        // Cada vertice gira e projeta uma vez; triangulo so le o resultado.
-        int total = vertices.size();
-        double[] telaX = new double[total];
-        double[] telaY = new double[total];
-        double[] telaZ = new double[total];
-        double[] mundoX = new double[total];
-        double[] mundoY = new double[total];
-        double[] mundoZ = new double[total];
+        int total = totalVertices;
+        cena.telaX = new float[total];
+        cena.telaY = new float[total];
+        cena.telaZ = new float[total];
+        cena.mundoX = new float[total];
+        cena.mundoY = new float[total];
+        cena.mundoZ = new float[total];
         double rad = Math.toRadians(angulo);
         double cos = Math.cos(rad), sen = Math.sin(rad);
         for (int i = 0; i < total; i++) {
-            double[] v = vertices.get(i);
-            double x = v[0] - centroX, z = v[2] - centroZ;
+            double x = vertices[i * 3] - centroX;
+            double z = vertices[i * 3 + 2] - centroZ;
             double gx = x * cos - z * sen;
             double gz = x * sen + z * cos;
-            double gy = v[1] - centroY;
-            mundoX[i] = gx; mundoY[i] = gy; mundoZ[i] = gz;
-            telaX[i] = largura / 2.0 + (gx - gz) * 0.866 * escala;
-            telaY[i] = altura * 0.5 + extensaoY * 0.5 * escala
-                    - ((gx + gz) * 0.5 + gy) * escala;
-            telaZ[i] = -gx - gz + gy;
+            double gy = vertices[i * 3 + 1] - centroY;
+            cena.mundoX[i] = (float) gx;
+            cena.mundoY[i] = (float) gy;
+            cena.mundoZ[i] = (float) gz;
+            cena.telaX[i] = (float) (largura / 2.0
+                    + (gx - gz) * 0.866 * escala);
+            cena.telaY[i] = (float) (altura * 0.5
+                    + extensaoY * 0.5 * escala
+                    - ((gx + gz) * 0.5 + gy) * escala);
+            cena.telaZ[i] = (float) (-gx - gz + gy);
         }
-        for (Tri t : tris) {
-            double ax = mundoX[t.a], ay = mundoY[t.a], az = mundoZ[t.a];
-            double ux = mundoX[t.b] - ax, uy = mundoY[t.b] - ay, uz = mundoZ[t.b] - az;
-            double vx = mundoX[t.c] - ax, vy = mundoY[t.c] - ay, vz = mundoZ[t.c] - az;
+        int threads = threadsPreviewForcadas > 0
+                ? threadsPreviewForcadas : hardware().threads;
+        boolean paralelo = threads > 1 && altura >= threads * 24
+                && (threadsPreviewForcadas > 0 || totalTris >= 20000);
+        if (!paralelo) {
+            pintarFaixa(cena, 0, altura);
+            return img;
+        }
+        Thread[] trabalhadores = new Thread[threads];
+        for (int t = 0; t < threads; t++) {
+            final int y0 = altura * t / threads;
+            final int y1 = altura * (t + 1) / threads;
+            trabalhadores[t] = new Thread(new Runnable() {
+                public void run() {
+                    pintarFaixa(cena, y0, y1);
+                }
+            }, "marduk-preview-" + t);
+            trabalhadores[t].start();
+        }
+        for (Thread trabalhador : trabalhadores) {
+            try {
+                trabalhador.join();
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        return img;
+    }
+
+    static void pintarFaixa(Cena cena, int faixaY0, int faixaY1) {
+        int largura = cena.largura;
+        int altura = cena.altura;
+        for (int ti = 0; ti < totalTris; ti++) {
+            int a = trisIndices[ti * 3];
+            int b = trisIndices[ti * 3 + 1];
+            int c = trisIndices[ti * 3 + 2];
+            double ax = cena.mundoX[a], ay = cena.mundoY[a];
+            double az = cena.mundoZ[a];
+            double ux = cena.mundoX[b] - ax, uy = cena.mundoY[b] - ay;
+            double uz = cena.mundoZ[b] - az;
+            double vx = cena.mundoX[c] - ax, vy = cena.mundoY[c] - ay;
+            double vz = cena.mundoZ[c] - az;
             double nx = uy * vz - uz * vy;
             double ny = uz * vx - ux * vz;
             double nz = ux * vy - uy * vx;
             double norma = Math.sqrt(nx * nx + ny * ny + nz * nz) + 1e-9;
-            // Luz com sinal: normal invertida escurece em vez de fingir certa.
             double luz = 0.38 + 0.62 * Math.max(0.0,
                     (nx * 0.4 + ny * 0.85 + nz * 0.3) / norma);
-            // Rumo do observador neste azimute: gradiente da profundidade.
             double costas = (-nx + ny - nz) / norma;
             int rgb;
             if (modoCostas && costas < 0.02) {
                 rgb = 0xFF00C8;
             } else {
-                int r = Math.min(255, (int) (t.cor.getRed() * luz));
-                int g = Math.min(255, (int) (t.cor.getGreen() * luz));
-                int b = Math.min(255, (int) (t.cor.getBlue() * luz));
-                rgb = (r << 16) | (g << 8) | b;
+                int base = trisCores[ti];
+                int r = Math.min(255, (int) (((base >> 16) & 255) * luz));
+                int g = Math.min(255, (int) (((base >> 8) & 255) * luz));
+                int bl = Math.min(255, (int) ((base & 255) * luz));
+                rgb = (r << 16) | (g << 8) | bl;
             }
-            double x0 = telaX[t.a], y0 = telaY[t.a], z0 = telaZ[t.a];
-            double x1 = telaX[t.b], y1 = telaY[t.b], z1 = telaZ[t.b];
-            double x2 = telaX[t.c], y2 = telaY[t.c], z2 = telaZ[t.c];
+            double x0 = cena.telaX[a], y0 = cena.telaY[a];
+            double z0 = cena.telaZ[a];
+            double x1 = cena.telaX[b], y1 = cena.telaY[b];
+            double z1 = cena.telaZ[b];
+            double x2 = cena.telaX[c], y2 = cena.telaY[c];
+            double z2 = cena.telaZ[c];
             int minx = Math.max(0, (int) Math.floor(Math.min(x0, Math.min(x1, x2))));
             int maxx = Math.min(largura - 1,
                     (int) Math.ceil(Math.max(x0, Math.max(x1, x2))));
-            int miny = Math.max(0, (int) Math.floor(Math.min(y0, Math.min(y1, y2))));
-            int maxy = Math.min(altura - 1,
+            int miny = Math.max(faixaY0,
+                    (int) Math.floor(Math.min(y0, Math.min(y1, y2))));
+            int maxy = Math.min(Math.min(altura, faixaY1) - 1,
                     (int) Math.ceil(Math.max(y0, Math.max(y1, y2))));
+            if (miny > maxy || minx > maxx) continue;
             double den = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2);
             if (Math.abs(den) < 1e-9) continue;
             for (int y = miny; y <= maxy; y++) {
@@ -233,16 +444,15 @@ public class PreviewEditor {
                     double w1 = ((y2 - y0) * (x - x2) + (x0 - x2) * (y - y2)) / den;
                     double w2 = 1 - w0 - w1;
                     if (w0 < -0.001 || w1 < -0.001 || w2 < -0.001) continue;
-                    double z = w0 * z0 + w1 * z1 + w2 * z2;
+                    float z = (float) (w0 * z0 + w1 * z1 + w2 * z2);
                     int idx = base + x;
-                    if (z > zbuf[idx]) {
-                        zbuf[idx] = z;
-                        pixels[idx] = rgb;
+                    if (z > cena.zbuf[idx]) {
+                        cena.zbuf[idx] = z;
+                        cena.pixels[idx] = rgb;
                     }
                 }
             }
         }
-        return img;
     }
 
     // ---------- pesos ----------
@@ -324,7 +534,7 @@ public class PreviewEditor {
             gravado = mt.replaceFirst("versao," + (versao + 1));
         }
         if (arquivo.getParent() != null) Files.createDirectories(arquivo.getParent());
-        Files.writeString(arquivo, gravado);
+        gravarTexto(arquivo, gravado);
         return gravado;
     }
 
@@ -725,7 +935,7 @@ public class PreviewEditor {
             pesos.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 13));
             pesos.setToolTipText("Tabela de pesos versionada do gerador");
             try {
-                pesos.setText(Files.readString(pesosArquivo));
+                pesos.setText(lerTexto(pesosArquivo));
             } catch (Exception ex) {
                 pesos.setText("versao,1\n"
                         + "arquetipo,peso_base,peso_centro,peso_margem,custo\n");
@@ -739,7 +949,7 @@ public class PreviewEditor {
                     java.awt.event.KeyEvent.VK_R);
             recarregarPesos.addActionListener(e -> {
                 try {
-                    pesos.setText(Files.readString(pesosArquivo));
+                    pesos.setText(lerTexto(pesosArquivo));
                     status.setText("Pesos recarregados de " + pesosArquivo + ".");
                 } catch (Exception ex) {
                     status.setText("Erro lendo pesos: " + ex.getMessage());
@@ -800,7 +1010,8 @@ public class PreviewEditor {
             aplicarControles();
             new SwingWorker<BufferedImage, Void>() {
                 @Override protected BufferedImage doInBackground() {
-                    return render(1100, 825);
+                    return render(hardware().previewLargura,
+                            hardware().previewAltura);
                 }
                 @Override protected void done() {
                     try {
@@ -818,12 +1029,13 @@ public class PreviewEditor {
                 @Override protected BufferedImage doInBackground() throws Exception {
                     carregar(obj, mtl);
                     aplicarControles();
-                    return render(1100, 825);
+                    return render(hardware().previewLargura,
+                            hardware().previewAltura);
                 }
                 @Override protected void done() {
                     try {
                         painel.mostrar(get());
-                        status.setText(tris.size() + " triangulos, centro "
+                        status.setText(totalTris() + " triangulos, centro "
                                 + Math.round(centroX) + "," + Math.round(centroZ)
                                 + ", extensao " + Math.round(extensaoX) + "x"
                                 + Math.round(extensaoZ) + " m.");
@@ -840,8 +1052,9 @@ public class PreviewEditor {
         BufferedImage renderizarJanela(int largura, int altura) throws Exception {
             carregar(obj, mtl);
             aplicarControles();
-            painel.mostrar(render(1100, 825));
-            status.setText(tris.size() + " triangulos, centro "
+            painel.mostrar(render(hardware().previewLargura,
+                hardware().previewAltura));
+            status.setText(totalTris() + " triangulos, centro "
                     + Math.round(centroX) + "," + Math.round(centroZ) + ".");
             JPanel raiz = montarPainel();
             // montarPainel recria os controles visuais; o painel de imagem
@@ -890,8 +1103,9 @@ public class PreviewEditor {
                     modoCostas = true;
                 }
             }
-            ImageIO.write(render(1400, 1050), "png", new File(args[3]));
-            System.out.println("preview " + args[3] + " triangulos=" + tris.size());
+            ImageIO.write(render(hardware().previewLargura,
+                    hardware().previewAltura), "png", new File(args[3]));
+            System.out.println("preview " + args[3] + " triangulos=" + totalTris());
             return;
         }
         if (args.length > 3 && args[2].equals("--janela-png")) {
@@ -903,7 +1117,7 @@ public class PreviewEditor {
             if (saida.getParent() != null) Files.createDirectories(saida.getParent());
             ImageIO.write(img, "png", saida.toFile());
             System.out.println("janela preview " + saida + " "
-                    + largura + "x" + altura + " triangulos=" + tris.size());
+                    + largura + "x" + altura + " triangulos=" + totalTris());
             // A EDT acorda ao tocar no contexto acessivel e segura o JVM.
             System.exit(0);
         }
@@ -914,8 +1128,9 @@ public class PreviewEditor {
             janela.frame = f;
             f.setContentPane(janela.montarPainel());
             f.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-            f.setMinimumSize(new Dimension(920, 620));
-            f.setSize(1280, 820);
+            Dimension tamanho = tamanhoJanela(1280, 820, 920, 620);
+            f.setMinimumSize(tamanhoJanela(920, 620, 640, 420));
+            f.setSize(tamanho);
             f.setLocationRelativeTo(null);
             f.setVisible(true);
             janela.recarregar();

@@ -75,9 +75,11 @@ public class Marduk {
                 throw new IOException(
                         "cabecalho do mundo com lado ou mar nao finito");
             }
-            // Amostra de no maximo 640 por lado, seek por linha amostrada:
-            // grade 8100 nao carrega o arquivo de 1,5 GB na memoria.
-            int passo = Math.max(1, (n + 639) / 640);
+            // Amostra pelo perfil de hardware, seek por linha
+            // amostrada: grade 8100 nao carrega o arquivo de 1,5 GB
+            // na memoria, e no minimo a amostra e 256 por lado.
+            int ladoAmostra = PreviewEditor.hardware().amostraMapa;
+            int passo = Math.max(1, (n + ladoAmostra - 1) / ladoAmostra);
             m.sn = (n - 1) / passo + 1;
             m.altura = lerCampoAmostrado(f, 0, n, passo, m.sn);
             m.agua = lerCampoAmostrado(f, 1, n, passo, m.sn);
@@ -155,7 +157,7 @@ public class Marduk {
     static BufferedImage desenharMapa(Mundo m,
                                       List<AssentamentoMapa> assentamentos,
                                       int lado) {
-        return desenharMapa(m, assentamentos, List.of(), lado, true);
+        return desenharMapa(m, assentamentos, Collections.<CaminhoMapa>emptyList(), lado, true);
     }
 
     static class CaminhoMapa {
@@ -169,7 +171,7 @@ public class Marduk {
     static BufferedImage desenharMapa(Mundo m,
                                       List<AssentamentoMapa> assentamentos,
                                       int lado, boolean nomes) {
-        return desenharMapa(m, assentamentos, List.of(), lado, nomes);
+        return desenharMapa(m, assentamentos, Collections.<CaminhoMapa>emptyList(), lado, nomes);
     }
 
     static BufferedImage desenharMapa(Mundo m,
@@ -411,6 +413,8 @@ public class Marduk {
             new String[]{"mesopotamico", "vila", "deserto", "costeiro"});
     final JComboBox<String> comboNucleos = new JComboBox<>(
             new String[]{"1/2", "1/4", "1/8", "todos", "1", "2", "4"});
+    final JComboBox<String> comboPerfil = new JComboBox<>(
+            new String[]{"auto", "minimo", "baixo", "medio", "alto"});
     final JTextField campoSaida = new JTextField("saida");
     final JCheckBox centroManual = new JCheckBox("Centro manual da capital");
     final JTextField campoCentroX = new JTextField();
@@ -449,8 +453,8 @@ public class Marduk {
     Mundo mundoAtual;
     Double centroCidadeX;
     Double centroCidadeZ;
-    List<AssentamentoMapa> assentamentos = List.of();
-    List<CaminhoMapa> caminhos = List.of();
+    List<AssentamentoMapa> assentamentos = Collections.<AssentamentoMapa>emptyList();
+    List<CaminhoMapa> caminhos = Collections.<CaminhoMapa>emptyList();
     volatile Process processoAtual;
     boolean ocupado;
     javax.swing.Timer esperaIso;
@@ -483,16 +487,19 @@ public class Marduk {
         // Campo ganha nome acessivel do rotulo associado; criar o contexto
         // aqui faz a acessibilidade cuspir NPE no screenshot headless, sem
         // janela de verdade. O nome fica no tooltip e no rotulo.
-        if (campo instanceof JTextField texto) {
+        if (campo instanceof JTextField) {
+            JTextField texto = (JTextField) campo;
             texto.setBorder(new CompoundBorder(
                     new LineBorder(PreviewEditor.BORDA),
                     new EmptyBorder(4, 8, 4, 8)));
         }
-        if (campo instanceof JComboBox<?> combo) {
+        if (campo instanceof JComboBox) {
+            JComboBox<?> combo = (JComboBox<?>) campo;
             combo.setBackground(PreviewEditor.IMAGEM_FUNDO);
             combo.setBorder(new LineBorder(PreviewEditor.BORDA));
             Component editor = combo.getEditor().getEditorComponent();
-            if (editor instanceof JTextField textoEditor) {
+            if (editor instanceof JTextField) {
+                JTextField textoEditor = (JTextField) editor;
                 textoEditor.setBackground(PreviewEditor.IMAGEM_FUNDO);
                 textoEditor.setForeground(PreviewEditor.TEXTO);
                 textoEditor.setCaretColor(PreviewEditor.TEXTO);
@@ -508,7 +515,7 @@ public class Marduk {
         b.setPreferredSize(new Dimension(100, 30));
         b.addActionListener(e -> {
             String atual = campo.getText().trim();
-            Path inicio = atual.isBlank() ? Paths.get(".") : Paths.get(atual);
+            Path inicio = atual.trim().isEmpty() ? Paths.get(".") : Paths.get(atual);
             if (!Files.isDirectory(inicio)) {
                 inicio = inicio.getParent() != null
                         ? inicio.getParent() : Paths.get(".");
@@ -624,6 +631,13 @@ public class Marduk {
                 "Estilo dos assentamentos: paleta e telhado");
         prepararCampo(comboNucleos, "Nucleos",
                 "Fracao dos nucleos: 1/8, 1/4, 1/2, todos ou um numero");
+        prepararCampo(comboPerfil, "Hardware",
+                "Perfil CPU-only: auto detecta, minimo e classe EeePC 701, alto e classe ThinkPad P");
+        String perfilAmbiente = System.getenv("MARDUK_PERFIL");
+        if (perfilAmbiente != null) {
+            comboPerfil.setSelectedItem(
+                    perfilAmbiente.trim().toLowerCase(Locale.ROOT));
+        }
         prepararCampo(campoSaida, "Pasta de saida",
                 "Pasta onde cidade.obj, manifesto e validacao sao gravados. Enter recarrega o preview.");
         prepararCampo(campoEet, "Pasta do EET",
@@ -676,7 +690,7 @@ public class Marduk {
             mundoAtual = null;
             centroCidadeX = null;
             centroCidadeZ = null;
-            assentamentos = List.of();
+            assentamentos = Collections.<AssentamentoMapa>emptyList();
             painelMapa.mostrar(null);
             definirStatus("Cidade local: coordenadas locais, origem no zigurate.");
             atualizarEstado();
@@ -698,6 +712,7 @@ public class Marduk {
         f2.secundaria(botaoEditarPesos);
         f2.linha("Estilo", KeyEvent.VK_T, comboEstilo, null);
         f2.linha("Nucleos", KeyEvent.VK_N, comboNucleos, null);
+        f2.linha("Hardware", KeyEvent.VK_H, comboPerfil, null);
         f2.larga(centroManual);
         JPanel centroCampos = new JPanel(new GridBagLayout());
         centroCampos.setOpaque(false);
@@ -748,7 +763,9 @@ public class Marduk {
         coluna.add(secaoSaida);
         coluna.add(Box.createVerticalGlue());
         for (Component c : coluna.getComponents()) {
-            if (c instanceof JComponent jc) jc.setAlignmentX(0f);
+            if (c instanceof JComponent) {
+                ((JComponent) c).setAlignmentX(0f);
+            }
         }
         return coluna;
     }
@@ -989,6 +1006,9 @@ costas.setOpaque(false);
     }
 
     static int larguraEsquerda(int larguraTotal) {
+        if (larguraTotal < 900) {
+            return Math.max(300, (int) Math.round(larguraTotal * 0.44));
+        }
         return Math.max(440, Math.min(560, (int) Math.round(larguraTotal * 0.42)));
     }
 
@@ -997,12 +1017,15 @@ costas.setOpaque(false);
         frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
         JSplitPane painel = montarPainel();
         frame.setContentPane(painel);
-        frame.setMinimumSize(new Dimension(980, 640));
-        frame.setSize(1280, 820);
+        frame.setMinimumSize(
+                PreviewEditor.tamanhoJanela(980, 640, 640, 420));
+        frame.setSize(PreviewEditor.tamanhoJanela(1280, 820, 640, 420));
         frame.setLocationRelativeTo(null);
         frame.setVisible(true);
         painel.setDividerLocation(larguraEsquerda(frame.getWidth()));
-        registrar("Marduk pronto. Binario esperado em target/release/marduk.");
+        registrar("Marduk pronto. Perfil de hardware "
+                + PreviewEditor.hardware().nome + ", binario em "
+                + "target/release/marduk ou target/minimo/marduk.");
         recarregarPreview();
     }
 
@@ -1015,7 +1038,7 @@ costas.setOpaque(false);
      * menos cancelar. */
     void atualizarEstado() {
         if (botaoGerar == null) return;
-        boolean temBin = !campoBin.getText().trim().isBlank();
+        boolean temBin = !campoBin.getText().trim().trim().isEmpty();
         centroManual.setEnabled(!ocupado && temBin);
         boolean manual = temBin && centroManual.isSelected();
         campoCentroX.setEnabled(!ocupado && manual);
@@ -1074,7 +1097,7 @@ costas.setOpaque(false);
             Path manifesto = pasta.resolve("manifesto.json");
             if (!Files.isRegularFile(obj) || !Files.isRegularFile(mtl)) return;
             if (Files.isRegularFile(manifesto)) {
-                String texto = Files.readString(manifesto);
+                String texto = PreviewEditor.lerTexto(manifesto);
                 aplicarManifesto(texto);
                 definirStatus("Assentamentos: " + resumoManifesto(texto) + ".");
             }
@@ -1082,10 +1105,12 @@ costas.setOpaque(false);
             PreviewEditor.zoom = sliderZoom.getValue() / 100.0;
             PreviewEditor.modoCostas = costas.isSelected();
             PreviewEditor.carregar(obj, mtl);
-            painelIso.mostrar(PreviewEditor.render(1100, 825));
+            painelIso.mostrar(PreviewEditor.render(
+                    Math.min(1100, PreviewEditor.hardware().previewLargura),
+                    Math.min(825, PreviewEditor.hardware().previewAltura)));
             if (abas != null) abas.setSelectedIndex(1);
             log.append("preview de " + obj + " com "
-                    + PreviewEditor.tris.size() + " triangulos\n");
+                    + PreviewEditor.totalTris() + " triangulos\n");
             atualizarEstado();
         } catch (Exception ex) {
             log.append("preview nao carregado: " + causa(ex) + "\n");
@@ -1101,7 +1126,7 @@ costas.setOpaque(false);
         texto.setCaretColor(PreviewEditor.TEXTO);
         texto.getAccessibleContext().setAccessibleName("Editor de pesos");
         try {
-            texto.setText(Files.readString(arquivo));
+            texto.setText(PreviewEditor.lerTexto(arquivo));
         } catch (Exception ex) {
             texto.setText("versao,1\n"
                     + "arquetipo,peso_base,peso_centro,peso_margem,custo\n");
@@ -1152,7 +1177,7 @@ costas.setOpaque(false);
 
     void carregarMapa() {
         String bin = campoBin.getText().trim();
-        if (bin.isBlank()) {
+        if (bin.trim().isEmpty()) {
             definirStatus("Sem enki.bin: cidade local, sem mapa do mundo.");
             return;
         }
@@ -1191,7 +1216,8 @@ costas.setOpaque(false);
     void redesenharMapa() {
         if (mundoAtual == null) return;
         painelMapa.mostrar(desenharMapa(
-                mundoAtual, assentamentos, caminhos, 900, nomesMapa.isSelected()));
+                mundoAtual, assentamentos, caminhos,
+                PreviewEditor.hardware().mapaLado, nomesMapa.isSelected()));
     }
 
     static String causa(Exception ex) {
@@ -1200,19 +1226,32 @@ costas.setOpaque(false);
     }
 
     Path binario() {
-        Path local = Paths.get("target/release/marduk");
-        if (Files.isExecutable(local)) return local;
-        Path exe = Paths.get("target/release/marduk.exe");
-        if (Files.isExecutable(exe)) return exe;
+        // Release normal ou perfil minimo de compilacao, o que
+        // existir. Em maquina pequena o run.sh compila o minimo.
+        for (String candidato : new String[]{
+                "target/release/marduk", "target/minimo/marduk",
+                "target/release/marduk.exe", "target/minimo/marduk.exe"}) {
+            Path local = Paths.get(candidato);
+            if (Files.isExecutable(local)) return local;
+        }
         return null;
     }
 
-    record Problema(String mensagem, JComponent campo) {}
+    static class Problema {
+        private final String mensagem;
+        private final JComponent campo;
+        Problema(String mensagem, JComponent campo) {
+            this.mensagem = mensagem;
+            this.campo = campo;
+        }
+        String mensagem() { return mensagem; }
+        JComponent campo() { return campo; }
+    }
 
     /** Validacao do passo a passo antes de chamar o binario. */
     Problema validarGeracao() {
         String bin = campoBin.getText().trim();
-        if (!bin.isBlank() && !Files.isRegularFile(Paths.get(bin))) {
+        if (!bin.trim().isEmpty() && !Files.isRegularFile(Paths.get(bin))) {
             return new Problema("enki.bin nao encontrado: " + bin, campoBin);
         }
         String semente = campoSemente.getText().trim();
@@ -1223,7 +1262,7 @@ costas.setOpaque(false);
                     + "por exemplo 7.", campoSemente);
         }
         String pesos = campoPesos.getText().trim();
-        if (pesos.isBlank() || !Files.isRegularFile(Paths.get(pesos))) {
+        if (pesos.trim().isEmpty() || !Files.isRegularFile(Paths.get(pesos))) {
             return new Problema("Tabela de pesos nao encontrada: " + pesos,
                     campoPesos);
         }
@@ -1232,11 +1271,16 @@ costas.setOpaque(false);
             return new Problema("Nucleos tem que ser 1/8, 1/4, 1/2, todos "
                     + "ou um numero de nucleos.", comboNucleos);
         }
-        if (campoSaida.getText().trim().isBlank()) {
+        String perfil = String.valueOf(comboPerfil.getSelectedItem()).trim();
+        if (!perfil.matches("auto|minimo|baixo|medio|alto")) {
+            return new Problema("Hardware tem que ser auto, minimo, "
+                    + "baixo, medio ou alto.", comboPerfil);
+        }
+        if (campoSaida.getText().trim().trim().isEmpty()) {
             return new Problema("Pasta de saida vazia.", campoSaida);
         }
         if (centroManual.isSelected()) {
-            if (bin.isBlank()) {
+            if (bin.trim().isEmpty()) {
                 return new Problema("Centro manual da capital exige um "
                         + "enki.bin no passo 1.", campoBin);
             }
@@ -1256,7 +1300,9 @@ costas.setOpaque(false);
         definirStatus(problema.mensagem());
         registrar("erro: " + problema.mensagem());
         problema.campo().requestFocusInWindow();
-        if (problema.campo() instanceof JTextField texto) texto.selectAll();
+        if (problema.campo() instanceof JTextField) {
+            ((JTextField) problema.campo()).selectAll();
+        }
     }
 
     void gerar() {
@@ -1267,8 +1313,9 @@ costas.setOpaque(false);
         }
         Path binario = binario();
         if (binario == null) {
-            registrar("erro: binario nao encontrado em target/release/marduk. "
-                    + "Rode ./run.sh smoke uma vez para compilar.");
+            registrar("erro: binario nao encontrado em target/release/marduk "
+                    + "nem target/minimo/marduk. Rode ./run.sh smoke uma "
+                    + "vez para compilar.");
             definirStatus("Compile antes com ./run.sh smoke.");
             return;
         }
@@ -1282,9 +1329,11 @@ costas.setOpaque(false);
         comando.add(String.valueOf(comboEstilo.getSelectedItem()));
         comando.add("--nucleos");
         comando.add(String.valueOf(comboNucleos.getSelectedItem()).trim());
+        comando.add("--perfil");
+        comando.add(String.valueOf(comboPerfil.getSelectedItem()).trim());
         comando.add("--saida");
         comando.add(campoSaida.getText().trim());
-        if (!campoBin.getText().trim().isBlank()) {
+        if (!campoBin.getText().trim().trim().isEmpty()) {
             comando.add("--bin");
             comando.add(campoBin.getText().trim());
             if (centroManual.isSelected()) {
@@ -1394,13 +1443,15 @@ costas.setOpaque(false);
     }
 
     void renderizarIso() {
-        if (PreviewEditor.tris.isEmpty()) return;
+        if (PreviewEditor.totalTris() == 0) return;
         PreviewEditor.angulo = sliderAngulo.getValue();
         PreviewEditor.zoom = sliderZoom.getValue() / 100.0;
         PreviewEditor.modoCostas = costas.isSelected();
         new SwingWorker<BufferedImage, Void>() {
             @Override protected BufferedImage doInBackground() {
-                return PreviewEditor.render(1100, 825);
+                return PreviewEditor.render(
+                    Math.min(1100, PreviewEditor.hardware().previewLargura),
+                    Math.min(825, PreviewEditor.hardware().previewAltura));
             }
             @Override protected void done() {
                 try {
@@ -1425,7 +1476,7 @@ costas.setOpaque(false);
             String resumo;
             @Override protected BufferedImage doInBackground() throws Exception {
                 if (Files.isRegularFile(manifesto)) {
-                    String texto = Files.readString(manifesto);
+                    String texto = PreviewEditor.lerTexto(manifesto);
                     SwingUtilities.invokeLater(() -> aplicarManifesto(texto));
                     resumo = resumoManifesto(texto);
                 }
@@ -1433,7 +1484,9 @@ costas.setOpaque(false);
                 PreviewEditor.zoom = sliderZoom.getValue() / 100.0;
                 PreviewEditor.modoCostas = costas.isSelected();
                 PreviewEditor.carregar(obj, mtl);
-                return PreviewEditor.render(1100, 825);
+                return PreviewEditor.render(
+                    Math.min(1100, PreviewEditor.hardware().previewLargura),
+                    Math.min(825, PreviewEditor.hardware().previewAltura));
             }
             @Override protected void done() {
                 try {
@@ -1442,7 +1495,7 @@ costas.setOpaque(false);
                     if (resumo != null) {
                         definirStatus("Assentamentos: " + resumo + ".");
                         registrar("preview: " + resumo + ", triangulos "
-                                + PreviewEditor.tris.size());
+                                + PreviewEditor.totalTris());
                     }
                 } catch (Exception ex) {
                     registrar("erro no preview: " + causa(ex));
@@ -1539,7 +1592,7 @@ costas.setOpaque(false);
         if (temToken || atual.length() > 0) tokens.add(atual.toString());
         List<String> comando = new ArrayList<>();
         for (String token : tokens) {
-            if (token.equals("{mundo}") && mundo.isBlank()) continue;
+            if (token.equals("{mundo}") && mundo.trim().isEmpty()) continue;
             comando.add(token.replace("{mundo}", mundo)
                     .replace("{cidade}", cidade)
                     .replace("{saida}", saida));
@@ -1561,7 +1614,7 @@ costas.setOpaque(false);
             definirStatus("Sem cidade.obj em " + saida + ". Gere antes de abrir no EET.");
             return;
         }
-        String mundo = campoBin.getText().trim().isBlank() ? ""
+        String mundo = campoBin.getText().trim().trim().isEmpty() ? ""
                 : Paths.get(campoBin.getText().trim()).toAbsolutePath().toString();
         List<String> comando = montarComandoEet(campoComandoEet.getText(), mundo,
                 saida.resolve("cidade.obj").toString(), saida.toString());
@@ -1610,12 +1663,12 @@ costas.setOpaque(false);
                 "./run.sh {mundo} --marduk {cidade}",
                 "/tmp/meu mundo/enki.bin", "/tmp/saida com espaco/cidade.obj",
                 "/tmp/saida com espaco");
-        verificar(comando.equals(List.of("./run.sh", "/tmp/meu mundo/enki.bin",
+        verificar(comando.equals(Arrays.asList("./run.sh", "/tmp/meu mundo/enki.bin",
                 "--marduk", "/tmp/saida com espaco/cidade.obj")),
                 "comando do EET quebrou caminho com espaco: " + comando);
         verificar(montarComandoEet("./run.sh {mundo} --marduk {cidade}", "",
                 "cidade.obj", "saida").equals(
-                List.of("./run.sh", "--marduk", "cidade.obj")),
+                Arrays.asList("./run.sh", "--marduk", "cidade.obj")),
                 "mundo vazio devia sair do comando");
         String pesosBons = "versao,1\n"
                 + "arquetipo,peso_base,peso_centro,peso_margem,custo\n"
@@ -1639,14 +1692,27 @@ costas.setOpaque(false);
         Path dir = Files.createTempDirectory("marduk-teste-interface");
         Path obj = dir.resolve("quad.obj");
         Path mtl = dir.resolve("quad.mtl");
-        Files.writeString(mtl, "newmtl parede\nKd 0.8 0.5 0.3\n");
-        Files.writeString(obj, "v 0 0 0\nv 10 0 0\nv 10 10 10\nv 0 10 10\n"
+        PreviewEditor.gravarTexto(mtl, "newmtl parede\nKd 0.8 0.5 0.3\n");
+        PreviewEditor.gravarTexto(obj, "v 0 0 0\nv 10 0 0\nv 10 10 10\nv 0 10 10\n"
                 + "usemtl parede\nf -4 -3 -2 -1\n");
         PreviewEditor.carregar(obj, mtl);
-        verificar(PreviewEditor.tris.size() == 2,
+        verificar(PreviewEditor.totalTris() == 2,
                 "quad com indice negativo devia virar 2 triangulos");
         BufferedImage iso = PreviewEditor.render(320, 240);
         verificar(iso.getWidth() == 320, "render isometrico falhou");
+        verificar(PreviewEditor.hardwarePorNome("eeepc").previewLargura
+                == 640, "perfil minimo devia caber no EeePC");
+        verificar(PreviewEditor.hardwarePorNome("alto").threads >= 1,
+                "perfil alto sem thread");
+        PreviewEditor.threadsPreviewForcadas = 1;
+        BufferedImage serial = PreviewEditor.render(320, 240);
+        PreviewEditor.threadsPreviewForcadas = 4;
+        BufferedImage paralelo = PreviewEditor.render(320, 240);
+        PreviewEditor.threadsPreviewForcadas = 0;
+        verificar(Arrays.equals(
+                serial.getRGB(0, 0, 320, 240, null, 0, 320),
+                paralelo.getRGB(0, 0, 320, 240, null, 0, 320)),
+                "preview paralelo difere do serial");
         Mundo mundo = new Mundo();
         mundo.grade = 4;
         mundo.mundoM = 1000;
@@ -1664,7 +1730,7 @@ costas.setOpaque(false);
         capital.x = 500;
         capital.z = 500;
         capital.raio = 100;
-        BufferedImage mapa = desenharMapa(mundo, List.of(capital), 640, true);
+        BufferedImage mapa = desenharMapa(mundo, Collections.singletonList(capital), 640, true);
         verificar(mapa.getWidth() == 640, "mapa falhou");
         Files.deleteIfExists(obj);
         Files.deleteIfExists(mtl);
@@ -1693,14 +1759,15 @@ costas.setOpaque(false);
         }
         if (args.length == 4 && args[0].equals("--mapa-png")) {
             Mundo m = lerMundoAmostrado(Paths.get(args[1]));
-            List<AssentamentoMapa> lista = List.of();
-            List<CaminhoMapa> caminhosMapa = List.of();
+            List<AssentamentoMapa> lista = Collections.<AssentamentoMapa>emptyList();
+            List<CaminhoMapa> caminhosMapa = Collections.<CaminhoMapa>emptyList();
             if (!args[2].equals("-")) {
-                String texto = Files.readString(Paths.get(args[2]));
+                String texto = PreviewEditor.lerTexto(Paths.get(args[2]));
                 lista = assentamentosManifesto(texto);
                 caminhosMapa = caminhosManifesto(texto);
             }
-            ImageIO.write(desenharMapa(m, lista, caminhosMapa, 1000, true),
+            ImageIO.write(desenharMapa(m, lista, caminhosMapa,
+                    PreviewEditor.hardware().mapaLado, true),
                     "png", new File(args[3]));
             System.out.println("mapa " + args[3] + " grade=" + m.grade
                     + " amostra=" + m.sn + " assentamentos=" + lista.size()
@@ -1709,9 +1776,12 @@ costas.setOpaque(false);
         }
         if (args.length == 4 && args[0].equals("--iso-png")) {
             PreviewEditor.carregar(Paths.get(args[1]), Paths.get(args[2]));
-            ImageIO.write(PreviewEditor.render(1400, 1050), "png", new File(args[3]));
+            ImageIO.write(PreviewEditor.render(
+                    PreviewEditor.hardware().previewLargura,
+                    PreviewEditor.hardware().previewAltura),
+                    "png", new File(args[3]));
             System.out.println("isometrico " + args[3]
-                    + " triangulos=" + PreviewEditor.tris.size()
+                    + " triangulos=" + PreviewEditor.totalTris()
                     + " centro=" + Math.round(PreviewEditor.centroX) + ","
                     + Math.round(PreviewEditor.centroZ));
             return;

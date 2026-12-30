@@ -9,13 +9,23 @@
 #   ./run.sh amostras        gera e regenera as amostras em amostras/
 #   ./run.sh preview         preview isometrico legado, sem a interface
 #
-# Detecta Rust, Java 17 ou maior e gfortran, como na Ishtar. Java
+# Detecta Rust, Java 8 ou maior e gfortran, como na Ishtar. Java
 # vem de JAVA_HOME, ENUMA_JDK, PATH ou do JDK compartilhado em
-# ~/.cache/enuma-elish/jdk-env. Se faltar gfortran, baixa uma
-# toolchain portatil para a pasta do usuario, sem sudo e sem tocar
-# no sistema, e reusa nas proximas vezes. A mesma toolchain serve
-# para Ishtar e EET. Para mudar o lugar, aponte ENUMA_TOOLCHAIN
-# para outra pasta.
+# ~/.cache/enuma-elish/jdk-env. O codigo Java e fonte 8, para JDK
+# antigo de SPARC e build 32 bits de netbook. Se faltar gfortran,
+# baixa uma toolchain portatil para a pasta do usuario, sem sudo e
+# sem tocar no sistema, e reusa nas proximas vezes. A mesma
+# toolchain serve para Ishtar e EET. Para mudar o lugar, aponte
+# ENUMA_TOOLCHAIN para outra pasta.
+#
+# Perfil de hardware CPU-only, do EeePC 701 ao ThinkPad P:
+# MARDUK_PERFIL=auto|minimo|baixo|medio|alto. Auto le RAM, nucleos
+# e arquitetura e exporta o perfil resolvido para Rust e Java
+# concordarem. Minimo compila sem LTO com 1 job, nao baixa
+# toolchain de Fortran e roda o Java com heap de 96 MiB. Sem
+# gfortran utilizavel, como em SPARC Solaris, o raster cai para o
+# fallback Rust identico, declarado no manifesto. Para forcar:
+# MARDUK_FORTRAN=obrigatorio|nao.
 set -eu
 
 RAIZ=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -39,6 +49,48 @@ erro() {
     exit 1
 }
 
+# Perfil de hardware: mesmos limiares do motor Rust e do Java.
+detectar_perfil() {
+    case "${MARDUK_PERFIL:-auto}" in
+        minimo|eeepc|netbook|sparc-antigo) echo minimo; return ;;
+        baixo) echo baixo; return ;;
+        medio) echo medio; return ;;
+        alto|workstation|thinkpad-p) echo alto; return ;;
+        auto|"") ;;
+        *) erro "MARDUK_PERFIL desconhecido: $MARDUK_PERFIL (auto, minimo, baixo, medio, alto)" ;;
+    esac
+    ram_mib="${MARDUK_RAM_MIB:-}"
+    if [ -z "$ram_mib" ] && [ -r /proc/meminfo ]; then
+        ram_mib=$(awk '/^MemTotal:/ { print int($2 / 1024); exit }' /proc/meminfo)
+    fi
+    case "$(uname -m)" in
+        i386|i486|i586|i686|sparc|sparc64|sun4*) arch_fraca=1 ;;
+        *) arch_fraca=0 ;;
+    esac
+    if [ -n "$ram_mib" ]; then
+        if [ "$ram_mib" -le 768 ]; then echo minimo; return; fi
+        if [ "$ram_mib" -le 2048 ]; then echo baixo; return; fi
+        if [ "$ram_mib" -le 6144 ]; then echo medio; return; fi
+        echo alto; return
+    fi
+    if [ "$arch_fraca" = "1" ]; then echo medio; else echo alto; fi
+}
+PERFIL=$(detectar_perfil)
+MARDUK_PERFIL="$PERFIL"
+export MARDUK_PERFIL
+case "$PERFIL" in
+    minimo) JAVA_HEAP=96;  CARGO_JOBS=1 ;;
+    baixo)  JAVA_HEAP=160; CARGO_JOBS=2 ;;
+    medio)  JAVA_HEAP=256; CARGO_JOBS="" ;;
+    *)      JAVA_HEAP=512; CARGO_JOBS="" ;;
+esac
+if [ "$PERFIL" = "minimo" ] || [ "$PERFIL" = "baixo" ]; then
+    JAVA_FLAGS="-Xms16m -Xmx${JAVA_HEAP}m -XX:+UseSerialGC"
+else
+    JAVA_FLAGS="-Xms32m -Xmx${JAVA_HEAP}m"
+fi
+echo "perfil de hardware: $PERFIL (Java heap ${JAVA_HEAP} MiB)"
+
 # Rust: PATH ou instalacao padrao do rustup.
 if ! command -v cargo >/dev/null 2>&1 && [ -x "$HOME/.cargo/bin/cargo" ]; then
     PATH="$HOME/.cargo/bin:$PATH"
@@ -46,7 +98,7 @@ if ! command -v cargo >/dev/null 2>&1 && [ -x "$HOME/.cargo/bin/cargo" ]; then
 fi
 command -v cargo >/dev/null 2>&1 || erro "cargo nao encontrado. Instale o Rust com rustup: https://rustup.rs"
 
-# Java 17 ou maior, so para interface, amostras e preview. CLI e smoke
+# Java 8 ou maior, so para interface, amostras e preview. CLI e smoke
 # nao precisam. Procura JAVA_HOME, ENUMA_JDK, PATH e o JDK
 # compartilhado do cache enuma-elish, vizinho da toolchain do
 # gfortran: sem isso a validacao pulava o Java mesmo com JDK na
@@ -69,12 +121,17 @@ java_ok() {
             teste_java=java
             teste_javac=javac
         fi
-        versao=$("$teste_java" -version 2>&1 | head -n 1 \
-            | sed -E 's/.*version "([0-9]+).*/\1/')
+        bruto=$("$teste_java" -version 2>&1 | head -n 1 \
+            | sed -E 's/.*version "([^"]+)".*/\1/')
+        case "$bruto" in
+            1.*) versao=$(echo "$bruto" | cut -d. -f2) ;;
+            *) versao=$(echo "$bruto" | cut -d. -f1) ;;
+        esac
         case "$versao" in
             ''|*[!0-9]*) continue ;;
         esac
-        if [ "$versao" -ge 17 ]; then
+        if [ "$versao" -ge 8 ]; then
+            JAVA_VERSAO="$versao"
             JAVA_BIN="$teste_java"
             JAVAC_BIN="$teste_javac"
             return 0
@@ -82,11 +139,17 @@ java_ok() {
     done
     return 1
 }
+JAVA_VERSAO=8
 case "$MODO" in
     interface|amostras|preview)
-        java_ok || erro "Java 17 ou maior nao encontrado (java e javac). Instale um JDK 17+ ou aponte JAVA_HOME. Para gerar sem Java: ./run.sh gerar ou ./run.sh smoke"
+        java_ok || erro "Java 8 ou maior nao encontrado (java e javac). Instale um JDK 8+ ou aponte JAVA_HOME. Para gerar sem Java: ./run.sh gerar ou ./run.sh smoke"
         ;;
 esac
+if [ "$JAVA_VERSAO" -ge 9 ]; then
+    JAVAC_FLAGS="--release 8 -Xlint:-options"
+else
+    JAVAC_FLAGS=""
+fi
 # Interface sem display morre feio no Swing; avisa limpo no Linux.
 if [ "$MODO" = "interface" ] || [ "$MODO" = "preview" ]; then
     if [ "$(uname -s)" = "Linux" ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
@@ -110,21 +173,40 @@ gfortran_ok() {
 TOOLCHAIN="${ENUMA_TOOLCHAIN:-${XDG_CACHE_HOME:-$HOME/.cache}/enuma-elish/toolchain}"
 GFORTRAN_BIN=""
 
-if [ -n "${GFORTRAN:-}" ] && gfortran_ok "$GFORTRAN"; then
+if [ "${MARDUK_FORTRAN:-auto}" = "nao" ] || [ "${MARDUK_SEM_FORTRAN:-}" = "1" ]; then
+    echo "Fortran desligado por ambiente: raster em Rust"
+    MARDUK_SEM_FORTRAN=1
+    export MARDUK_SEM_FORTRAN
+elif [ -n "${GFORTRAN:-}" ] && gfortran_ok "$GFORTRAN"; then
     GFORTRAN_BIN="$GFORTRAN"
 elif command -v gfortran >/dev/null 2>&1 && gfortran_ok "$(command -v gfortran)"; then
     GFORTRAN_BIN=$(command -v gfortran)
 elif gfortran_ok "$TOOLCHAIN/env/bin/gfortran"; then
     echo "gfortran portatil reaproveitado de $TOOLCHAIN/env"
     GFORTRAN_BIN="$TOOLCHAIN/env/bin/gfortran"
+elif [ "$PERFIL" = "minimo" ] && [ "${MARDUK_FORTRAN:-auto}" != "obrigatorio" ]; then
+    # Netbook de disco pequeno: baixar 200 MB de toolchain para um
+    # raster de duas subrotinas nao cabe. Fallback Rust identico.
+    echo "perfil minimo sem gfortran: raster em Rust, sem baixar toolchain"
+    MARDUK_SEM_FORTRAN=1
+    export MARDUK_SEM_FORTRAN
 else
     case "$(uname -s)-$(uname -m)" in
         Linux-x86_64)  PLAT=linux-64 ;;
         Linux-aarch64) PLAT=linux-aarch64 ;;
         Darwin-x86_64) PLAT=osx-64 ;;
         Darwin-arm64)  PLAT=osx-arm64 ;;
-        *) erro "sistema sem toolchain portatil automatica ($(uname -s) $(uname -m)). Instale gfortran e rode de novo, ou use WSL no Windows." ;;
+        *)
+            if [ "${MARDUK_FORTRAN:-auto}" = "obrigatorio" ]; then
+                erro "sistema sem toolchain portatil automatica ($(uname -s) $(uname -m)) e MARDUK_FORTRAN=obrigatorio. Instale gfortran e rode de novo."
+            fi
+            echo "sem toolchain portatil para $(uname -s) $(uname -m): raster em Rust"
+            MARDUK_SEM_FORTRAN=1
+            export MARDUK_SEM_FORTRAN
+            PLAT=""
+            ;;
     esac
+    if [ -n "$PLAT" ]; then
     echo "gfortran nao encontrado. Baixando toolchain portatil, sem sudo:"
     echo "  micromamba de https://micro.mamba.pm/api/micromamba/$PLAT/latest"
     echo "  gfortran do conda-forge, para $TOOLCHAIN"
@@ -141,6 +223,7 @@ else
         -p "$TOOLCHAIN/env" -c conda-forge gfortran
     gfortran_ok "$TOOLCHAIN/env/bin/gfortran" || erro "gfortran portatil baixou mas nao passou no teste minimo."
     GFORTRAN_BIN="$TOOLCHAIN/env/bin/gfortran"
+    fi
 fi
 
 # Se o gfortran e o portatil, o linker e o runtime precisam achar as
@@ -172,23 +255,34 @@ case "$GFORTRAN_BIN" in
         ;;
 esac
 
-echo "compilando o Marduk em release com $GFORTRAN_BIN"
-GFORTRAN="$GFORTRAN_BIN" cargo build --release
+if [ "$PERFIL" = "minimo" ]; then
+    BIN_MARDUK="./target/minimo/marduk"
+    echo "compilando o Marduk no perfil minimo, sem LTO, 1 job"
+    CARGO_BUILD_JOBS=1 GFORTRAN="$GFORTRAN_BIN" cargo build --profile minimo
+elif [ -n "$CARGO_JOBS" ]; then
+    BIN_MARDUK="./target/release/marduk"
+    echo "compilando o Marduk em release com $CARGO_JOBS jobs"
+    CARGO_BUILD_JOBS="$CARGO_JOBS" GFORTRAN="$GFORTRAN_BIN" cargo build --release
+else
+    BIN_MARDUK="./target/release/marduk"
+    echo "compilando o Marduk em release"
+    GFORTRAN="$GFORTRAN_BIN" cargo build --release
+fi
 
 if [ "$MODO" = "gerar" ]; then
     if [ "$#" -eq 0 ]; then
-        exec ./target/release/marduk --semente 7 --dados dados/pesos.csv
+        exec "$BIN_MARDUK" --semente 7 --dados dados/pesos.csv
     fi
-    exec ./target/release/marduk "$@"
+    exec "$BIN_MARDUK" "$@"
 fi
 
 if [ "$MODO" = "interface" ]; then
     mkdir -p java/out
-    "$JAVAC_BIN" -d java/out java/PreviewEditor.java java/Marduk.java
-    exec "$JAVA_BIN" -cp java/out Marduk
+    "$JAVAC_BIN" $JAVAC_FLAGS -d java/out java/PreviewEditor.java java/Marduk.java
+    exec "$JAVA_BIN" $JAVA_FLAGS -cp java/out Marduk
 fi
 
-./target/release/marduk --semente 7 --dados dados/pesos.csv
+"$BIN_MARDUK" --semente 7 --dados dados/pesos.csv
 
 if [ "$MODO" = "smoke" ]; then
     echo "smoke ok: saida em saida/, manifesto em saida/manifesto.json"
@@ -196,19 +290,19 @@ if [ "$MODO" = "smoke" ]; then
 fi
 
 mkdir -p java/out
-"$JAVAC_BIN" -d java/out java/PreviewEditor.java java/Marduk.java
+"$JAVAC_BIN" $JAVAC_FLAGS -d java/out java/PreviewEditor.java java/Marduk.java
 
 # Preview abre direto: antes ele regenerava as amostras
 # versionadas antes de abrir a janela, sem ninguem pedir.
 if [ "$MODO" = "preview" ]; then
-    exec "$JAVA_BIN" -cp java/out PreviewEditor saida/cidade.obj saida/cidade.mtl
+    exec "$JAVA_BIN" $JAVA_FLAGS -cp java/out PreviewEditor saida/cidade.obj saida/cidade.mtl
 fi
 
 mkdir -p amostras
-"$JAVA_BIN" -cp java/out PreviewEditor saida/cidade.obj saida/cidade.mtl --png amostras/cidade-rust.png
-"$JAVA_BIN" -cp java/out PreviewEditor saida/cidade.obj saida/cidade.mtl --png amostras/centro-zigurate.png 2.6
-"$JAVA_BIN" -cp java/out PreviewEditor saida/cidade-lod1.obj saida/cidade-lod1.mtl --png amostras/cidade-lod1.png
-"$JAVA_BIN" -cp java/out PreviewEditor saida/cidade.obj saida/cidade.mtl --png amostras/cidade-costas.png --costas
+"$JAVA_BIN" $JAVA_FLAGS -cp java/out PreviewEditor saida/cidade.obj saida/cidade.mtl --png amostras/cidade-rust.png
+"$JAVA_BIN" $JAVA_FLAGS -cp java/out PreviewEditor saida/cidade.obj saida/cidade.mtl --png amostras/centro-zigurate.png 2.6
+"$JAVA_BIN" $JAVA_FLAGS -cp java/out PreviewEditor saida/cidade-lod1.obj saida/cidade-lod1.mtl --png amostras/cidade-lod1.png
+"$JAVA_BIN" $JAVA_FLAGS -cp java/out PreviewEditor saida/cidade.obj saida/cidade.mtl --png amostras/cidade-costas.png --costas
 # Amostra com mundo: fixture no formato real do Enki, assentamentos
 # espalhados, mapa com todos marcados e isometrico do mundo inteiro.
 # Pasta temporaria propria, apagada no fim: a saida do mundo passa
@@ -217,13 +311,13 @@ TMP_AMOSTRAS=$(mktemp -d "${TMPDIR:-/tmp}/marduk-amostras.XXXXXX")
 trap 'rm -rf "$TMP_AMOSTRAS"' EXIT
 FIXTURE="$TMP_AMOSTRAS/mundo-fixture.bin"
 SAIDA_MUNDO="$TMP_AMOSTRAS/saida-mundo"
-./target/release/marduk --fixture-enki "$FIXTURE"
-./target/release/marduk --bin "$FIXTURE" --semente 7 --dados dados/pesos.csv \
+"$BIN_MARDUK" --fixture-enki "$FIXTURE"
+"$BIN_MARDUK" --bin "$FIXTURE" --semente 7 --dados dados/pesos.csv \
     --saida "$SAIDA_MUNDO" >/dev/null
-"$JAVA_BIN" -cp java/out Marduk --mapa-png "$FIXTURE" \
+"$JAVA_BIN" $JAVA_FLAGS -cp java/out Marduk --mapa-png "$FIXTURE" \
     "$SAIDA_MUNDO/manifesto.json" amostras/mapa-mundo.png
-"$JAVA_BIN" -cp java/out Marduk --iso-png "$SAIDA_MUNDO/cidade.obj" \
+"$JAVA_BIN" $JAVA_FLAGS -cp java/out Marduk --iso-png "$SAIDA_MUNDO/cidade.obj" \
     "$SAIDA_MUNDO/cidade.mtl" amostras/cidade-mundo.png
-"$JAVA_BIN" -Djava.awt.headless=true -cp java/out Marduk \
+"$JAVA_BIN" $JAVA_FLAGS -Djava.awt.headless=true -cp java/out Marduk \
     --interface-png amostras/interface.png 1280 820
 echo "amostras regeneradas em amostras/"

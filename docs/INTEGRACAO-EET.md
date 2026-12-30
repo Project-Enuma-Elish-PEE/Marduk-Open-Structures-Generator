@@ -63,7 +63,8 @@ cabecalho de 36 bytes com magia, formato, chave, grade, lado do mundo e
 nivel do mar, depois altura, agua, rio, temperatura e umidade em f32
 planares, cor RGB e mascara. Assinatura, formato e tamanho contra a
 grade sao validados com erro limpo, sem panic. Grade grande entra
-amostrada em no maximo 1024 por lado por seek de linha, mais um retalho
+amostrada pelo perfil de hardware, de 256 por lado no minimo a
+1024 no alto, por seek de linha, mais um retalho
 fino ao redor de cada sitio, entao o arquivo de grade 8100 nao carrega
 inteiro. Sitio bom e plano, seco, de rio baixo, declive e variancia
 baixos, temperatura e umidade adequadas e agua por perto, com o custo
@@ -159,6 +160,14 @@ Um objeto JSON por geracao, formato `marduk-estruturas-v1`:
   travessa e montante de guarda-corpo.
 - `estilo`, `nucleos_aplicados`, `nucleos_total`: preset usado e
   nucleos da geracao, fracao aplicada sobre o total da maquina.
+- `hardware`: perfil CPU-only aplicado, origem da escolha,
+  arquitetura, sistema, endian, largura de ponteiro, RAM detectada,
+  tetos de assentamentos, objetos, vertices, triangulos, amostra,
+  retalho, grade de caminho, preview, mapa e heap, e `raster_fonte`
+  como `fortran` ou `rust_fallback`. `limites_excedidos` declara
+  estouro de objetos, vertices e triangulos contra o orcamento.
+  Arquivo continua little-endian em qualquer hospedeiro, SPARC
+  big-endian incluido. Detalhe em `docs/HARDWARE.md`.
 - `lotes_rejeitados_terreno`: lotes que nao nasceram por agua, rio,
   mascara ou declive do mundo, somados de todos os assentamentos.
   Zero sem mundo e zero em sitio bom.

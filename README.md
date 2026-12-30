@@ -180,16 +180,31 @@ Na CLI, `--bin` assenta capital, cidades, vilas, aldeias e povoados
 pelos sitios viaveis do mundo, `--centro x,z` forca o centro da
 capital em metros do mundo, `--estilo` aceita mesopotamico, vila, deserto
 e costeiro mudando paleta e telhado, `--nucleos` aceita 1/8, 1/4, 1/2,
-todos ou um numero e reexecuta sob `taskset` com `OMP_NUM_THREADS`,
-`--saida` escolhe a pasta e `--dados` a tabela de pesos.
+todos ou um numero e reexecuta sob `taskset` quando ha, com
+`OMP_NUM_THREADS` acompanhando, `--saida` escolhe a pasta e `--dados`
+a tabela de pesos.
 
-`run.sh` procura cargo no PATH ou no rustup, Java 17 ou maior para a
+Hardware e CPU-only, do Asus EeePC 701 ao ThinkPad P recente,
+passando por UltraSPARC big-endian e 32 bits. `--perfil` aceita
+`auto`, `minimo`, `baixo`, `medio` e `alto`, com `MARDUK_PERFIL` no
+ambiente e deteccao por RAM, nucleos, ponteiro e arquitetura. O
+perfil manda em amostra do mundo, assentamentos planejados,
+orcamento de objetos, teto de threads, preview, mapa e heap do
+Java, sem mudar gramatica nem garantias. Limites finos:
+`--max-assentamentos`, `--max-objetos`, `--amostra-mundo` e
+`--preview LxA`. Tabela, fallbacks de Rust, Java e Fortran, endian
+e receitas de compilacao em `docs/HARDWARE.md`.
+
+`run.sh` procura cargo no PATH ou no rustup, Java 8 ou maior para a
 interface no JAVA_HOME, no ENUMA_JDK, no PATH ou no JDK compartilhado
 em `~/.cache/enuma-elish/jdk-env`, e gfortran no ambiente, no PATH ou
-na toolchain portatil
-compartilhada com Ishtar e EET em `~/.cache/enuma-elish/toolchain`. Se
-faltar gfortran, baixa a toolchain portatil para a pasta do usuario, sem
-sudo, uma vez so.
+na toolchain portatil compartilhada com Ishtar e EET em
+`~/.cache/enuma-elish/toolchain`. O codigo Java e fonte 8, para JDK
+antigo de SPARC e build 32 bits de netbook. Se faltar gfortran em
+maquina comum, baixa a toolchain portatil para a pasta do usuario,
+sem sudo, uma vez so. No perfil minimo e em plataforma sem toolchain
+portatil, o raster cai para o fallback Rust identico, declarado no
+manifesto, sem download.
 
 Direto pelo cargo tambem funciona, com gfortran instalado:
 
@@ -207,7 +222,9 @@ versionamento:
 - `cidade.bin` e `cidade-lod1.bin`: binario MARDUK03 para o EET.
 - `manifesto.json`: semente, versao e hash dos dados, hash da malha,
   determinismo, contagens somadas, transposicao, conectividade,
-  auditoria, instancias, estilo, nucleos aplicados e total, lotes
+  auditoria, instancias, estilo, nucleos aplicados e total, objeto
+  `hardware` com perfil, tetos e fonte do raster, `limites_excedidos`,
+  lotes
   rejeitados pelo terreno, `quantidade_assentamentos` e a lista
   `assentamentos` com nome, tipo, terreno, centro, cota, raio, objetos
   e casas de cada um, capital primeiro. Com mundo, soma `coordenadas`
@@ -231,7 +248,8 @@ RNG por objeto e conectividade, esta em `docs/DESENHO.md`.
 
 ## Limites honestos
 
-- A escolha de sitio enxerga o mundo amostrado em ate 1024 por lado e
+- A escolha de sitio enxerga o mundo amostrado pelo perfil de
+  hardware, de 256 por lado no minimo a 1024 no alto, e
   um retalho fino ao redor de cada centro. Detalhe menor que a celula
   amostrada nao entra na nota do sitio, entra na rejeicao de lote.
 - Cada assentamento assenta numa plataforma na cota base dele, com

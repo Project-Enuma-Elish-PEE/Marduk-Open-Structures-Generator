@@ -7,6 +7,8 @@
 // Primitiva geometrica recebe dimensoes explicitas de proposito: agrupar
 // em struct so para calar o clippy esconderia a forma de quem le.
 #![allow(clippy::too_many_arguments)]
+mod hardware;
+use hardware::PerfilHardware;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 use std::env;
@@ -97,6 +99,17 @@ impl Mesh {
         for i in 1..ids.len()-1 { self.tri(ids[0],ids[i+1],ids[i],m); }
     }
     fn conta(&mut self, nome:&'static str) { *self.instancias.entry(nome).or_default()+=1; }
+    // Junta malha temporaria de um lote, sem grupo OBJ.
+    fn juntar(&mut self, outra:&Mesh) {
+        let base=self.v.len() as u32;
+        self.v.extend_from_slice(&outra.v);
+        for (t,mat) in &outra.t {
+            self.t.push(([t[0]+base,t[1]+base,t[2]+base],*mat));
+        }
+        for (nome,n) in &outra.instancias {
+            *self.instancias.entry(nome).or_default()+=n;
+        }
+    }
     // Junta a malha de um assentamento na malha do mundo, com grupo OBJ.
     fn anexar(&mut self, outra:&Mesh, grupo:&str) {
         let base=self.v.len() as u32;
@@ -710,8 +723,8 @@ struct Sitio {
     centro_x: f32,
     centro_z: f32,
     cota: f32,
-    mundo: std::rc::Rc<MundoInfo>,
-    amostra: std::rc::Rc<Amostra>,
+    mundo: std::sync::Arc<MundoInfo>,
+    amostra: std::sync::Arc<Amostra>,
     retalho: Retalho,
 }
 // Perfil por tipo de assentamento: raio da pegada, transicao da
@@ -918,7 +931,8 @@ fn ler_mascara_amostrada(f: &mut File, n: usize, passo: usize,
     }
     Ok(saida)
 }
-fn ler_mundo(path: &Path) -> Result<(MundoInfo, Amostra), String> {
+fn ler_mundo(path: &Path, amostra_lado: usize)
+    -> Result<(MundoInfo, Amostra), String> {
     let mut f = File::open(path)
         .map_err(|e| format!("nao consegui abrir o mundo {}: {e}", path.display()))?;
     let tamanho = f.metadata()
@@ -935,18 +949,18 @@ fn ler_mundo(path: &Path) -> Result<(MundoInfo, Amostra), String> {
         return Err(format!("{} nao e um mundo do Enki (assinatura TMNKWRLD ausente)",
                            path.display()));
     }
-    let formato = u32::from_le_bytes([cab[8], cab[9], cab[10], cab[11]]);
+    let formato = hardware::ler_u32_le(&cab[8..12]).unwrap();
     if formato != 2 {
         return Err(format!("formato {formato} do mundo nao suportado, esperado 2"));
     }
-    let chave = u64::from_le_bytes(cab[12..20].try_into().unwrap());
-    let grade = u64::from_le_bytes(cab[20..28].try_into().unwrap());
+    let chave = hardware::ler_u64_le(&cab[12..20]).unwrap();
+    let grade = hardware::ler_u64_le(&cab[20..28]).unwrap();
     if !(2..=65535).contains(&grade) {
         return Err(format!("grade invalida no cabecalho do mundo: {grade}"));
     }
     let n = grade as usize;
-    let mundo_m = f32::from_le_bytes([cab[28], cab[29], cab[30], cab[31]]);
-    let mar_m = f32::from_le_bytes([cab[32], cab[33], cab[34], cab[35]]);
+    let mundo_m = hardware::ler_f32_le(&cab[28..32]).unwrap();
+    let mar_m = hardware::ler_f32_le(&cab[32..36]).unwrap();
     // Capital tem raio de pegada de 400 m: mundo menor que o dobro
     // mais margem nao cabe a capital dentro das coordenadas dele.
     if !mundo_m.is_finite() || mundo_m < 812.0 {
@@ -961,7 +975,7 @@ fn ler_mundo(path: &Path) -> Result<(MundoInfo, Amostra), String> {
         return Err(format!(
             "tamanho do mundo nao confere com a grade {n}x{n}: {tamanho} bytes, esperado {esperado} (truncado ou de outra versao)"));
     }
-    let passo = ((n + 1023) / 1024).max(1);
+    let passo = ((n + amostra_lado - 1) / amostra_lado).max(1);
     let sn = (n - 1) / passo + 1;
     let celula_real = mundo_m / (n as f32 - 1.0);
     let altura = ler_campo_amostrado(&mut f, 0, n, passo, sn)?;
@@ -990,11 +1004,11 @@ fn ler_mundo(path: &Path) -> Result<(MundoInfo, Amostra), String> {
 // transicao e rejeicao de lote no terreno de verdade, inclusive o lote
 // perto da borda, que antes caia na amostra grossa.
 fn ler_retalho(path: &Path, info: &MundoInfo, centro_x: f32, centro_z: f32,
-               raio_m: f32)
+               raio_m: f32, passo_min_m: f32)
     -> Result<Retalho, String> {
     let n = info.grade;
     let celula = info.mundo_m / (n as f32 - 1.0);
-    let passo_cel = ((1.5 / celula).round() as usize).max(1);
+    let passo_cel = ((passo_min_m / celula).round() as usize).max(1);
     let passo_m = celula * passo_cel as f32;
     let meia = (raio_m.max(192.0) / passo_m).ceil() as i64;
     let ic = (centro_x / celula).round() as i64;
@@ -1073,6 +1087,11 @@ fn candidatos_sitio(info: &MundoInfo, amostra: &Amostra, semente: u64)
         raster_custo(sn as i32, alt64.as_ptr(), amostra.celula as f64,
                      decl.as_mut_ptr(), curv.as_mut_ptr(), custo.as_mut_ptr());
     }
+    // Declive e curvatura ja viraram custo; altura f64 ja foi lida.
+    // Soltar antes das oito imagens integrais corta o pico de RAM.
+    drop(alt64);
+    drop(decl);
+    drop(curv);
     // Imagens integrais dos campos que a janela soma.
     let integral = |valores: &dyn Fn(usize) -> f64| -> Vec<f64> {
         let mut ii = vec![0f64; (sn + 1) * (sn + 1)];
@@ -1306,9 +1325,17 @@ fn rebaixar(tipo: &str) -> Option<&'static str> {
     }
 }
 fn plano_assentamentos(info: &MundoInfo, amostra: &Amostra, semente: u64,
-                       manual: Option<(f32, f32)>)
+                       manual: Option<(f32, f32)>,
+                       hw: &PerfilHardware)
     -> Result<Vec<Plano>, String> {
-    let alvo = ((info.mundo_m / 640.0).round() as usize).clamp(1, 24);
+    let alvo_mundo = ((info.mundo_m / 640.0).round() as usize).clamp(1, 24);
+    let tipos_mundo = tipos_do_mundo(alvo_mundo);
+    let alvo = hardware::assentamentos_no_orcamento(
+        &tipos_mundo, hw.max_assentamentos, hw.max_objetos);
+    if alvo < alvo_mundo {
+        eprintln!("perfil {}: assentamentos planejados {alvo} de {alvo_mundo} pelo orcamento de hardware",
+                  hw.nivel.nome());
+    }
     let tipos = tipos_do_mundo(alvo);
     let (candidatos, dist_agua) = candidatos_sitio(info, amostra, semente);
     let distancia_agua_no = |x: f32, z: f32| -> f32 {
@@ -1511,10 +1538,12 @@ fn plano_assentamentos(info: &MundoInfo, amostra: &Amostra, semente: u64,
 
 // Sitio de um assentamento: retalho fino e cota base mediana do terreno
 // seco dentro do raio, nunca abaixo de mar mais 1,2 m.
-fn montar_sitio(path: &Path, info: &std::rc::Rc<MundoInfo>,
-                amostra: &std::rc::Rc<Amostra>, plano: &Plano)
+fn montar_sitio(path: &Path, info: &std::sync::Arc<MundoInfo>,
+                amostra: &std::sync::Arc<Amostra>, plano: &Plano,
+                passo_min_m: f32)
     -> Result<Sitio, String> {
-    let retalho = ler_retalho(path, info, plano.cx, plano.cz, plano.raio)?;
+    let retalho = ler_retalho(path, info, plano.cx, plano.cz, plano.raio,
+                              passo_min_m)?;
     let alcance = plano.raio.min(160.0);
     let mut alturas: Vec<f32> = Vec::new();
     for rj in 0..retalho.nz {
@@ -1752,8 +1781,8 @@ struct GradeCaminho {
     altura:Vec<f32>, agua:Vec<f32>, rio:Vec<f32>, mascara:Vec<f32>,
 }
 impl GradeCaminho {
-    fn nova(info:&MundoInfo,amostra:&Amostra)->GradeCaminho {
-        let passo=((amostra.sn+383)/384).max(1);
+    fn nova(info:&MundoInfo,amostra:&Amostra,lado:usize)->GradeCaminho {
+        let passo=((amostra.sn+lado-1)/lado).max(1);
         let n=(amostra.sn-1)/passo+1;
         let amostrar=|campo:&[f32]|->Vec<f32>{
             let mut saida=Vec::with_capacity(n*n);
@@ -1920,12 +1949,12 @@ fn classe_caminho(de:&Plano,para:&Plano,depth:i32,extra:bool)
     }
 }
 fn rede_caminhos(info:&MundoInfo,amostra:&Amostra,planos:&mut [Plano],
-                 semente:u64)->Vec<CaminhoRede> {
+                 semente:u64,grade_lado:usize)->Vec<CaminhoRede> {
     if planos.len()<=1 {
         if !planos.is_empty() { planos[0].depth=0; }
         return Vec::new();
     }
-    let grade=GradeCaminho::nova(info,amostra);
+    let grade=GradeCaminho::nova(info,amostra,grade_lado);
     let pegadas=grade.mascara_pegadas(planos);
     for p in planos.iter_mut() { p.depth = -1; p.pai=None; }
     planos[0].depth=0;
@@ -2289,6 +2318,7 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto,
     let (mut decl,mut curv,mut custo)=(vec![0f64;n*n],vec![0f64;n*n],vec![0f64;n*n]);
     unsafe { raster_custo(n as i32,alt.as_ptr(),passo as f64,decl.as_mut_ptr(),curv.as_mut_ptr(),custo.as_mut_ptr()); }
     let custo_medio=custo.iter().sum::<f64>()/custo.len() as f64;
+    drop(decl); drop(curv); drop(custo);
     let fundacao=|x:f32,z:f32|->f32{
         let ix=(((x+ext)/passo).round() as i32).clamp(1,n as i32-2);
         let iz=(((z+ext)/passo).round() as i32).clamp(1,n as i32-2);
@@ -2517,14 +2547,29 @@ fn gerar(lod:u8,semente:u64,pesos:&[Arquetipo],ctx:&Contexto,
         if (2..=5).contains(&tipo) { tipo=if r.f()<0.72{0}else{1}; }
         if tipo==6 { tipo=0; }
         let y=fundacao(cx,cz); let t=trr(cx,cz,y,rot);
+        // Lote nasce em malha temporaria e so entra se a pegada
+        // declarada nao transpoe objeto ja posto. Banca de mercado
+        // e portico avancam para a frente e, em sitio onde o lote
+        // vizinho nao foi rejeitado pelo terreno, encostavam no
+        // vizinho: garantia de transposicao zero nao pode depender
+        // da rejeicao do terreno nem do perfil de hardware.
+        let mut temporaria=Mesh::default();
         let (w,d,hash,desloc)=match tipo {
-            1=>mercado(m,t,&mut r,lod),
-            7=>ruina(m,t,&mut r,lod),
-            _=>casa(m,t,&mut r,lod,hashes,&ctx.estilo),
+            1=>mercado(&mut temporaria,t,&mut r,lod),
+            7=>ruina(&mut temporaria,t,&mut r,lod),
+            _=>casa(&mut temporaria,t,&mut r,lod,hashes,&ctx.estilo),
         };
         let (fx,fz)=t.frente();
         let (ow,od)=if rot%2==1{(d,w)}else{(w,d)};
-        objs.push(Objeto{tipo:REGISTRO[tipo],x:cx+fx*desloc,z:cz+fz*desloc,w:ow,d:od,hash,
+        let (ox,oz)=(cx+fx*desloc,cz+fz*desloc);
+        let transpoe=objs.iter().any(|o| {
+            o.tipo!="muro" && o.tipo!="ponte"
+                && (ow+o.w)/2.0-(ox-o.x).abs()>0.0
+                && (od+o.d)/2.0-(oz-o.z).abs()>0.0
+        });
+        if transpoe { return; }
+        m.juntar(&temporaria);
+        objs.push(Objeto{tipo:REGISTRO[tipo],x:ox,z:oz,w:ow,d:od,hash,
             porta:(cx+fx*(d/2.0+1.6),cz+fz*(d/2.0+1.6))});
     };
     for gz in -perfil.grade()..perfil.grade() { for gx in -perfil.grade()..perfil.grade() {
@@ -2695,7 +2740,10 @@ fn casa(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8,hashes:&mut BTreeSet<u64>,estilo:&Es
                    tr.p(-w*0.38,ph+0.26,pz+0.3),tr.p(w*0.38,ph+0.26,pz+0.3),Mat::Tecido);
         }
         let frente=if portico{d/2.0+0.75}else{d/2.0+0.35};
-        return (largura_total.max(11.4), frente+d/2.0+0.35, hash, (frente-d/2.0-0.35)/2.0);
+        // Pegada declarada e a extensao real, beiral incluido:
+        // inflar para 11,4 fazia a auditoria acusar transposicao
+        // entre lotes vizinhos que nao se tocam.
+        return (largura_total, frente+d/2.0+0.35, hash, (frente-d/2.0-0.35)/2.0);
     }
 }
 fn mercado(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8)->(f32,f32,u64,f32) {
@@ -2723,7 +2771,7 @@ fn mercado(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8)->(f32,f32,u64,f32) {
         for px in [-0.8,0.8] { cilindro(m,tr,bx+px,pz+0.5,0.06,0.06,0.9,2.1,6,Mat::Madeira,false); }
         prisma_telhado(m,tr.mover(bx,0.0,pz+0.5),2.3,1.2,2.1,0.45,Mat::Tecido);
     }
-    (11.4,d+1.2,splitmix((w*1000.0) as u64 ^ (d*100.0) as u64),0.45)
+    (w+0.3,d+1.2,splitmix((w*1000.0) as u64 ^ (d*100.0) as u64),0.45)
 }
 fn ruina(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8)->(f32,f32,u64,f32) {
     let w=r.faixa(9.2,10.8); let d=r.faixa(9.2,10.8);
@@ -2738,7 +2786,7 @@ fn ruina(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8)->(f32,f32,u64,f32) {
     cilindro_deitado(m,tr.mover(0.6,0.9,-0.6),3.0,0.32,Mat::Pedra);
     for _i in 0..4 { let x=r.faixa(-w/2.0+1.0,w/2.0-1.0); let z=r.faixa(-d/2.0+1.6,d/2.0-1.8);
         cone(m,tr,x,z,r.faixa(0.5,0.95),0.55,r.faixa(1.0,1.6),7,Mat::Pedra); }
-    (11.4,11.4,splitmix((w*777.0) as u64 ^ (d*131.0) as u64),0.0)
+    (w,d,splitmix((w*777.0) as u64 ^ (d*131.0) as u64),0.0)
 }
 fn zigurate(m:&mut Mesh,tr:Tr,r:&mut Rng,lod:u8)->(f32,f32,u64,f32) {
     let base=r.faixa(44.0,50.0); let andares=r.inteiro(4,6);
@@ -2998,15 +3046,19 @@ fn auditar(m:&Mesh)->(usize,usize,usize) {
         if area2<1e-7 { degeneradas+=1; continue; }
         if n[1]/area2< -0.92 { para_baixo+=1; }
     }
-    let mut vistas:BTreeSet<[(i64,i64,i64);3]>=BTreeSet::new();
-    let mut coplanares=0;
+    // Vetor de chaves ordenado: BTreeSet por triangulo custava
+    // no de arvore e alocacao por face, pico de RAM a toa em
+    // maquina pequena. Ordenar e contar repetida da o mesmo numero.
+    let mut chaves:Vec<[(i64,i64,i64);3]>=Vec::with_capacity(m.t.len());
     for (t,_) in &m.t {
         let mut chave=[(0,0,0);3];
         for k in 0..3 { let v=m.v[t[k] as usize];
             chave[k]=((v[0]*100.0).round() as i64,(v[1]*100.0).round() as i64,(v[2]*100.0).round() as i64); }
         chave.sort();
-        if !vistas.insert(chave) { coplanares+=1; }
+        chaves.push(chave);
     }
+    chaves.sort_unstable();
+    let coplanares=chaves.windows(2).filter(|w|w[0]==w[1]).count();
     (degeneradas,para_baixo,coplanares)
 }
 // Numero com 4 casas decimais direto no buffer, sem passar pela
@@ -3038,29 +3090,32 @@ fn empurrar_u64(buf:&mut Vec<u8>,mut valor:u64) {
     }
     for i in (0..n).rev() { buf.push(digitos[i]); }
 }
-fn escrever_obj(m:&Mesh,base:&Path,estilo:&Estilo)->Result<(),String> {
+fn normal_face(m:&Mesh,t:&[u32;3])->[f32;3] {
+    let (a,b,c)=(m.v[t[0] as usize],m.v[t[1] as usize],m.v[t[2] as usize]);
+    let u=[b[0]-a[0],b[1]-a[1],b[2]-a[2]]; let v=[c[0]-a[0],c[1]-a[1],c[2]-a[2]];
+    let n=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]];
+    let l=(n[0]*n[0]+n[1]*n[1]+n[2]*n[2]).sqrt().max(1e-9);
+    [n[0]/l,n[1]/l,n[2]/l]
+}
+fn escrever_obj(m:&Mesh,base:&Path,estilo:&Estilo,buffer_bytes:usize)
+    ->Result<(),String> {
+    // Contagem do MARDUK03 e u32 por contrato: estouro vira erro
+    // limpo, nunca truncamento silencioso em 32 bits.
+    let total_v=u32::try_from(m.v.len())
+        .map_err(|_|"vertices acima do limite u32 do MARDUK03".to_string())?;
+    let total_t=u32::try_from(m.t.len())
+        .map_err(|_|"triangulos acima do limite u32 do MARDUK03".to_string())?;
     let nome_mtl=base.file_name().map(|s|s.to_string_lossy().into_owned())
         .unwrap_or_else(||"cidade".into());
-    // Normal por face, vertice duplicado por primitiva ja permite vn direto.
-    let mut normais=Vec::with_capacity(m.t.len());
-    for (t,_) in &m.t {
-        let (a,b,c)=(m.v[t[0] as usize],m.v[t[1] as usize],m.v[t[2] as usize]);
-        let u=[b[0]-a[0],b[1]-a[1],b[2]-a[2]]; let v=[c[0]-a[0],c[1]-a[1],c[2]-a[2]];
-        let n=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]];
-        let l=(n[0]*n[0]+n[1]*n[1]+n[2]*n[2]).sqrt().max(1e-9);
-        normais.push([n[0]/l,n[1]/l,n[2]/l]);
-    }
-    // OBJ escrito em fluxo: com muitos assentamentos a malha passa de
-    // centenas de milhares de triangulos e montar o texto inteiro numa
-    // String so custava mais que gerar.
+    // Normal por face calculada na hora, sem vetor de normais:
+    // vertice duplicado por primitiva ja permite vn direto.
     let caminho_obj=base.with_extension("obj");
     let arquivo=File::create(&caminho_obj)
         .map_err(|e|format!("nao consegui gravar {}: {e}",caminho_obj.display()))?;
-    let mut obj=BufWriter::with_capacity(1<<20,arquivo);
+    let mut obj=BufWriter::with_capacity(buffer_bytes,arquivo);
     let gravar_obj=|obj:&mut BufWriter<File>|->Result<(),String>{
         let erro=|e:std::io::Error|format!("nao consegui gravar {}: {e}",
                                            caminho_obj.display());
-        // Linhas montadas num buffer reusado e despejadas em blocos.
         let mut buf:Vec<u8>=Vec::with_capacity(1<<16);
         let despejar=|obj:&mut BufWriter<File>,buf:&mut Vec<u8>|
             ->Result<(),String>{
@@ -3077,15 +3132,14 @@ fn escrever_obj(m:&Mesh,base:&Path,estilo:&Estilo)->Result<(),String> {
             empurrar_fixo4(&mut buf,v[2]); buf.push(b'\n');
             if buf.len()>=(1<<16) { despejar(obj,&mut buf)?; }
         }
-        for n in &normais {
+        for (t,_) in &m.t {
+            let n=normal_face(m,t);
             buf.extend_from_slice(b"vn ");
             empurrar_fixo4(&mut buf,n[0]); buf.push(b' ');
             empurrar_fixo4(&mut buf,n[1]); buf.push(b' ');
             empurrar_fixo4(&mut buf,n[2]); buf.push(b'\n');
             if buf.len()>=(1<<16) { despejar(obj,&mut buf)?; }
         }
-        // Grupo OBJ por assentamento antes das faces dele, mesma ordem
-        // nos dois LODs. Material reabre depois do grupo.
         let grupos: BTreeMap<usize,&str> = m.grupos.iter()
             .map(|(nome,inicio)| (*inicio,nome.as_str())).collect();
         let mut atual=None;
@@ -3113,27 +3167,44 @@ fn escrever_obj(m:&Mesh,base:&Path,estilo:&Estilo)->Result<(),String> {
         obj.flush().map_err(erro)
     };
     gravar_obj(&mut obj)?;
-    let gravar=|ext:&str,conteudo:&[u8]|->Result<(),String>{
-        let caminho=base.with_extension(ext);
-        fs::write(&caminho,conteudo)
-            .map_err(|e|format!("nao consegui gravar {}: {e}",caminho.display()))
-    };
+    drop(obj);
     let mut mtl=String::new();
     for (i,(_,nome,_)) in MATS.iter().enumerate() {
         let c=estilo.paleta[i];
         mtl+=&format!("newmtl {nome}\nKd {:.4} {:.4} {:.4}\n",c[0] as f32/255.0,c[1] as f32/255.0,c[2] as f32/255.0);
     }
-    gravar("mtl",mtl.as_bytes())?;
-    let mut bin=Vec::with_capacity(16+m.v.len()*12+m.t.len()*40);
-    bin.extend_from_slice(b"MARDUK03");
-    bin.extend((m.v.len() as u32).to_le_bytes()); bin.extend((m.t.len() as u32).to_le_bytes());
-    for v in &m.v { for x in v { bin.extend(x.to_le_bytes()); } }
-    for (i,(t,mat)) in m.t.iter().enumerate() {
-        for idx in t { bin.extend(idx.to_le_bytes()); }
-        bin.extend((*mat as u32).to_le_bytes());
-        for x in normais[i] { bin.extend(x.to_le_bytes()); }
+    fs::write(base.with_extension("mtl"),mtl.as_bytes())
+        .map_err(|e|format!("nao consegui gravar o mtl: {e}"))?;
+    // MARDUK03 em fluxo, little-endian explicito: arquivo inteiro
+    // num Vec era dezenas de MiB de pico em mundo grande.
+    let caminho_bin=base.with_extension("bin");
+    let arquivo=File::create(&caminho_bin)
+        .map_err(|e|format!("nao consegui gravar {}: {e}",caminho_bin.display()))?;
+    let mut bin=BufWriter::with_capacity(buffer_bytes,arquivo);
+    let erro_bin=|e:std::io::Error|format!(
+        "nao consegui gravar {}: {e}",caminho_bin.display());
+    bin.write_all(b"MARDUK03").map_err(erro_bin)?;
+    bin.write_all(&total_v.to_le_bytes()).map_err(erro_bin)?;
+    bin.write_all(&total_t.to_le_bytes()).map_err(erro_bin)?;
+    let mut bloco:Vec<u8>=Vec::with_capacity(1<<16);
+    for v in &m.v {
+        for x in v { bloco.extend_from_slice(&x.to_le_bytes()); }
+        if bloco.len()>=(1<<16) {
+            bin.write_all(&bloco).map_err(erro_bin)?; bloco.clear();
+        }
     }
-    gravar("bin",&bin)
+    for (t,mat) in &m.t {
+        for idx in t { bloco.extend_from_slice(&idx.to_le_bytes()); }
+        bloco.extend_from_slice(&(*mat as u32).to_le_bytes());
+        for x in normal_face(m,t) {
+            bloco.extend_from_slice(&x.to_le_bytes());
+        }
+        if bloco.len()>=(1<<16) {
+            bin.write_all(&bloco).map_err(erro_bin)?; bloco.clear();
+        }
+    }
+    bin.write_all(&bloco).map_err(erro_bin)?;
+    bin.flush().map_err(erro_bin)
 }
 fn hash_mesh(m:&Mesh)->u64 { let mut h=0xcbf29ce484222325u64;
     for v in &m.v { for x in v { h^=x.to_bits() as u64; h=h.wrapping_mul(0x100000001b3); } }
@@ -3156,7 +3227,20 @@ uso: marduk [opcoes]
   --estilo nome       mesopotamico, vila, deserto ou costeiro
                       (padrao mesopotamico; muda paleta e telhado)
   --nucleos fracao    1/8, 1/4, 1/2, todos ou um numero de nucleos;
-                      reexecuta com taskset e OMP_NUM_THREADS
+                      reexecuta com taskset quando ha, e
+                      OMP_NUM_THREADS acompanha. Sem taskset, como
+                      no Solaris, segue so com o teto de threads
+  --perfil nome       hardware CPU-only: auto, minimo, baixo, medio
+                      ou alto. Auto le RAM, nucleos, ponteiro e
+                      arquitetura. Minimo e classe EeePC 701, alto
+                      e classe ThinkPad P. Ambiente MARDUK_PERFIL
+                      vale quando a CLI nao fala
+  --max-assentamentos N
+                      teto de assentamentos planejados, 1 a 24
+  --max-objetos N     orcamento estimado de objetos do plano
+  --amostra-mundo N   lado maximo da amostra do mundo, 64 a 2048
+  --preview LxA       tamanho do preview que o manifesto recomenda
+                      ao Java, por exemplo 640x400
   --saida pasta       pasta de saida (padrao saida)
   --fixture-enki arq  grava um mundo fixture pequeno no formato real
   --help              esta ajuda
@@ -3174,6 +3258,11 @@ struct Opcoes {
     centro: Option<(f32, f32)>,
     estilo: Estilo,
     nucleos: Option<String>,
+    perfil: Option<String>,
+    max_assentamentos: Option<usize>,
+    max_objetos: Option<usize>,
+    amostra_mundo: Option<usize>,
+    preview: Option<(usize, usize)>,
     saida: PathBuf,
     fixture: Option<PathBuf>,
 }
@@ -3186,6 +3275,11 @@ fn analisar_args() -> Result<Option<Opcoes>, String> {
         centro: None,
         estilo: estilo_por_nome("mesopotamico").unwrap(),
         nucleos: None,
+        perfil: None,
+        max_assentamentos: None,
+        max_objetos: None,
+        amostra_mundo: None,
+        preview: None,
         saida: PathBuf::from("saida"),
         fixture: None,
     };
@@ -3232,6 +3326,43 @@ fn analisar_args() -> Result<Option<Opcoes>, String> {
                 i += 2;
             }
             "--nucleos" => { op.nucleos = Some(valor(&i)?); i += 2; }
+            "--perfil" => { op.perfil = Some(valor(&i)?); i += 2; }
+            "--max-assentamentos" => {
+                let v = valor(&i)?;
+                let n: usize = v.parse().map_err(|_|
+                    format!("max-assentamentos invalido: {v}"))?;
+                if !(1..=24).contains(&n) {
+                    return Err(format!(
+                        "max-assentamentos fora de 1 a 24: {v}"));
+                }
+                op.max_assentamentos = Some(n);
+                i += 2;
+            }
+            "--max-objetos" => {
+                let v = valor(&i)?;
+                let n: usize = v.parse().map_err(|_|
+                    format!("max-objetos invalido: {v}"))?;
+                if n == 0 {
+                    return Err("max-objetos invalido: 0".into());
+                }
+                op.max_objetos = Some(n);
+                i += 2;
+            }
+            "--amostra-mundo" => {
+                let v = valor(&i)?;
+                let n: usize = v.parse().map_err(|_|
+                    format!("amostra-mundo invalida: {v}"))?;
+                if !(64..=2048).contains(&n) {
+                    return Err(format!(
+                        "amostra-mundo fora de 64 a 2048: {v}"));
+                }
+                op.amostra_mundo = Some(n);
+                i += 2;
+            }
+            "--preview" => {
+                op.preview = Some(hardware::analisar_preview(&valor(&i)?)?);
+                i += 2;
+            }
             "--saida" => { op.saida = PathBuf::from(valor(&i)?); i += 2; }
             "--fixture-enki" => {
                 op.fixture = Some(PathBuf::from(valor(&i)?));
@@ -3249,7 +3380,8 @@ fn analisar_args() -> Result<Option<Opcoes>, String> {
 // Nucleos: fracao do total, todos ou numero direto. Com a opcao dada, o
 // processo se reexecuta sob taskset com guarda no ambiente, para nao
 // reexecutar em loop, e OMP_NUM_THREADS acompanha para o Fortran.
-fn aplicar_nucleos(spec: &Option<String>) -> Result<(usize, usize), String> {
+fn aplicar_nucleos(spec: &Option<String>, teto: usize)
+    -> Result<(usize, usize), String> {
     // Depois da reexecucao sob taskset, a afinidade ja vem cortada e
     // available_parallelism enxerga so os nucleos aplicados. Os numeros
     // originais viajam no ambiente para o manifesto nao mentir.
@@ -3265,9 +3397,11 @@ fn aplicar_nucleos(spec: &Option<String>) -> Result<(usize, usize), String> {
     let total = std::thread::available_parallelism()
         .map(|n| n.get()).unwrap_or(1);
     let Some(spec) = spec else {
-        return Ok((total, total));
+        let aplicados = total.min(teto).max(1);
+        env::set_var("OMP_NUM_THREADS", aplicados.to_string());
+        return Ok((aplicados, total));
     };
-    let aplicados = match spec.as_str() {
+    let pedidos = match spec.as_str() {
         "todos" => total,
         "1/2" => (total / 2).max(1),
         "1/4" => (total / 4).max(1),
@@ -3281,8 +3415,13 @@ fn aplicar_nucleos(spec: &Option<String>) -> Result<(usize, usize), String> {
             n.min(total)
         }
     };
+    // Teto do perfil manda mesmo com --nucleos explicito: para
+    // usar mais threads, sobe o perfil. Um nucleo so nao precisa
+    // de taskset, e todos os nucleos tambem nao.
+    let aplicados = pedidos.min(teto).max(1);
     env::set_var("OMP_NUM_THREADS", aplicados.to_string());
-    if env::var_os("MARDUK_NUCLEOS_GUARDA").is_none() {
+    if aplicados > 1 && aplicados < total
+        && env::var_os("MARDUK_NUCLEOS_GUARDA").is_none() {
         // Prova o taskset antes de reexecutar: em maquina com
         // afinidade ja cortada para outros nucleos, taskset -c 0-N
         // falha e a geracao inteira morria junto, sem gerar nada.
@@ -3346,7 +3485,28 @@ fn executar() -> Result<(), String> {
     if let Some(fixture) = &op.fixture {
         return gerar_fixture(fixture);
     }
-    let (nucleos_aplicados, nucleos_total) = aplicar_nucleos(&op.nucleos)?;
+    let mut hw = hardware::resolver(op.perfil.as_deref())?;
+    if let Some(n) = op.max_assentamentos {
+        hw.max_assentamentos = n;
+    }
+    if let Some(n) = op.max_objetos {
+        hw.max_objetos = n;
+    }
+    if let Some(n) = op.amostra_mundo {
+        hw.amostra_mundo_lado = n;
+    }
+    if let Some((l, a)) = op.preview {
+        hw.preview_largura = l;
+        hw.preview_altura = a;
+    }
+    let (nucleos_aplicados, nucleos_total) =
+        aplicar_nucleos(&op.nucleos, hw.nucleos_limite)?;
+    eprintln!("hardware: perfil {} ({}) ram {:?} MiB nucleos {}/{} amostra {} assentamentos ate {} objetos ate {} preview {}x{} raster {}",
+              hw.nivel.nome(), hw.origem, hw.ram_total_mib,
+              nucleos_aplicados, nucleos_total, hw.amostra_mundo_lado,
+              hw.max_assentamentos, hw.max_objetos,
+              hw.preview_largura, hw.preview_altura,
+              hardware::raster_fonte());
     let inicio = Instant::now();
     let (versao, pesos, hash_dados) = ler_pesos(&op.dados)?;
 
@@ -3404,8 +3564,19 @@ fn executar() -> Result<(), String> {
         let forma = forma_assentamento(plano, op.semente, indice);
         let (mut principal, mut lod1) =
             if plano.tipo == "capital" || plano.tipo == "cidade" {
-                let g0 = gerar(0, semente, &pesos, ctx, hashes_casas);
-                let g1 = gerar(1, semente, &pesos, ctx, hashes_casas);
+                let (g0, g1) = if nucleos_aplicados >= 2 {
+                    std::thread::scope(|escopo| {
+                        let lod1 = escopo.spawn(||
+                            gerar(1, semente, &pesos, ctx, hashes_casas));
+                        let g0 = gerar(0, semente, &pesos, ctx, hashes_casas);
+                        let g1 = lod1.join()
+                            .expect("thread do LOD1 panickou");
+                        (g0, g1)
+                    })
+                } else {
+                    (gerar(0, semente, &pesos, ctx, hashes_casas),
+                     gerar(1, semente, &pesos, ctx, hashes_casas))
+                };
                 *hashes_casas = g0.hashes.clone();
                 (g0, g1)
             } else {
@@ -3496,23 +3667,24 @@ fn executar() -> Result<(), String> {
 
     match &op.bin {
         Some(path) => {
-            let (info, amostra) = ler_mundo(path)?;
+            let (info, amostra) = ler_mundo(path, hw.amostra_mundo_lado)?;
             eprintln!("mundo {} grade {} lado {:.0} m mar {:.2} m amostra {}x{} celula {:.2} m",
                       info.arquivo, info.grade, info.mundo_m, info.mar_m,
                       amostra.sn, amostra.sn, amostra.celula);
             let mut planos = plano_assentamentos(&info, &amostra, op.semente,
-                                              op.centro)?;
-            caminhos_rede = rede_caminhos(&info,&amostra,&mut planos,op.semente);
+                                              op.centro, &hw)?;
+            caminhos_rede = rede_caminhos(&info,&amostra,&mut planos,op.semente,hw.grade_caminho_lado);
             eprintln!("rede de caminhos: {} ligacoes, depth maximo {}, todos ligados {}",
                 caminhos_rede.len(),
                 planos.iter().map(|p|p.depth).max().unwrap_or(0),
                 planos.iter().all(|p|p.depth>=0));
-            let info = std::rc::Rc::new(info);
-            let amostra = std::rc::Rc::new(amostra);
+            let info = std::sync::Arc::new(info);
+            let amostra = std::sync::Arc::new(amostra);
             let mut hash_capital = 0u64;
             let mut ctx_capital: Option<Contexto> = None;
             for (i, plano) in planos.iter().enumerate() {
-                let sitio = montar_sitio(path, &info, &amostra, plano)?;
+                let sitio = montar_sitio(path, &info, &amostra, plano,
+                                         hw.retalho_passo_min_m)?;
                 let forma_ctx = forma_assentamento(plano, op.semente, i);
                 // Rio natural dentro da pegada manda na agua: nao
                 // nasce corrego artificial paralelo, o caminho cruza
@@ -3644,8 +3816,21 @@ fn executar() -> Result<(), String> {
         fs::write(op.saida.join("limpeza-arvores.csv"),limpeza)
             .map_err(|e|format!("nao consegui gravar limpeza-arvores.csv: {e}"))?;
     }
-    escrever_obj(&mesh, &op.saida.join("cidade"), &op.estilo)?;
-    escrever_obj(&mesh_lod1, &op.saida.join("cidade-lod1"), &op.estilo)?;
+    if nucleos_aplicados >= 2 {
+        std::thread::scope(|escopo| -> Result<(), String> {
+            let lod1 = escopo.spawn(|| escrever_obj(
+                &mesh_lod1, &op.saida.join("cidade-lod1"), &op.estilo,
+                hw.buffer_escrita_bytes));
+            escrever_obj(&mesh, &op.saida.join("cidade"), &op.estilo,
+                         hw.buffer_escrita_bytes)?;
+            lod1.join().expect("thread de escrita do LOD1 panickou")
+        })?;
+    } else {
+        escrever_obj(&mesh, &op.saida.join("cidade"), &op.estilo,
+                     hw.buffer_escrita_bytes)?;
+        escrever_obj(&mesh_lod1, &op.saida.join("cidade-lod1"), &op.estilo,
+                     hw.buffer_escrita_bytes)?;
+    }
     let unicas = hashes_observados.len();
     let (degeneradas, para_baixo, coplanares) = auditar(&mesh);
     let mut csv = String::from("arquetipo,peso_base,peso_centro,peso_margem,custo,observados\n");
@@ -3711,7 +3896,7 @@ fn executar() -> Result<(), String> {
         "\"vertices\":{},\"triangulos\":{},\"triangulos_lod1\":{},",
         "\"auditoria\":{{\"degeneradas\":{},\"normais_para_baixo\":{},\"faces_duplicadas\":{}}},",
         "\"custo_raster_medio_fortran\":{:.6},\"instancias\":{{{}}},",
-        "\"estilo\":\"{}\",\"nucleos_aplicados\":{},\"nucleos_total\":{},",
+        "\"estilo\":\"{}\",\"nucleos_aplicados\":{},\"nucleos_total\":{},\"hardware\":{},\"limites_excedidos\":{{\"objetos\":{},\"vertices\":{},\"triangulos\":{}}},",
         "\"lotes_rejeitados_terreno\":{},\"quantidade_assentamentos\":{},",
         "\"escala_humana\":{{\"olho_m\":1.75,\"porta_m\":2.4,\"pe_direito_m\":3.6,\"casa_dois_andares_m\":[8.0,9.4],\"quadra_m\":30.0,\"rua_m\":7.0,\"fator_proporcional\":1.25}},",
         "\"plataformas\":[{}],\"assentamentos\":[{}]{}{},\"tempo_ms\":{}\n}}\n"),
@@ -3722,9 +3907,20 @@ fn executar() -> Result<(), String> {
         mesh.v.len(), mesh.t.len(), mesh_lod1.t.len(),
         degeneradas, para_baixo, coplanares,
         custo, instancias.join(","),
-        op.estilo.nome, nucleos_aplicados, nucleos_total,
+        op.estilo.nome, nucleos_aplicados, nucleos_total, hw.json(),
+        total_objetos > hw.max_objetos,
+        mesh.v.len() > hw.max_vertices,
+        mesh.t.len() > hw.max_triangulos,
         rejeitados, resumos.len(), plataformas.join(","), assentamentos.join(","), rede_json, sitio_json,
         inicio.elapsed().as_millis());
+    if total_objetos > hw.max_objetos
+        || mesh.v.len() > hw.max_vertices
+        || mesh.t.len() > hw.max_triangulos {
+        eprintln!("aviso: saida acima do orcamento do perfil {} (objetos {}/{}, vertices {}/{}, triangulos {}/{}); capital nao e cortada, suba o perfil ou os limites para planejar mais",
+                  hw.nivel.nome(), total_objetos, hw.max_objetos,
+                  mesh.v.len(), hw.max_vertices,
+                  mesh.t.len(), hw.max_triangulos);
+    }
     fs::write(op.saida.join("manifesto.json"), &manifesto)
         .map_err(|e| format!("nao consegui gravar o manifesto: {e}"))?;
     println!("{manifesto}");
@@ -3827,7 +4023,7 @@ mod testes {
         let mut planos = vec![plano("capital", 1024.0, 1024.0),
                               plano("povoado", 1024.0, 1024.0),
                               plano("povoado", 3072.0, 1024.0)];
-        let caminhos = rede_caminhos(&info, &amostra, &mut planos, 7);
+        let caminhos = rede_caminhos(&info, &amostra, &mut planos, 7, 384);
         assert!(planos.iter().all(|p| p.depth >= 0),
                 "depths: {:?}", planos.iter().map(|p| p.depth)
                     .collect::<Vec<_>>());
